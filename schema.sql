@@ -1,4 +1,5 @@
--- Create the files table linked to auth.users
+-- Legacy schema retained for existing deployments. Use migrations/001_hybrid_rag.sql for the current API.
+-- Create the files table linked to auth.users.
 CREATE TABLE public.files (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,

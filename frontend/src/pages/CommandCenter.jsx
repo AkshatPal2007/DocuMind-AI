@@ -1,4 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
+import { Link } from 'react-router-dom';
+import { useAuth } from '../contexts/useAuth';
 import { api } from '../api/client';
 import DocumentList from '../components/chat/DocumentList';
 import AgentTelemetry from '../components/chat/AgentTelemetry';
@@ -7,14 +9,12 @@ import ModelSelector from '../components/ModelSelector';
 import { addActivityEvent } from '../lib/activityLog';
 import { getSensitivityProfile, loadAppSettings } from '../lib/userPreferences';
 
-let sessionCounter = Math.floor(Math.random() * 9000) + 1000;
-
 export default function CommandCenter() {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [selectedDoc, setSelectedDoc] = useState(null);
-  const [telemetry, setTelemetry] = useState({});
+  const { user } = useAuth();
   const [metadata, setMetadata] = useState(null);
   const [selectedModel, setSelectedModel] = useState(null);
   const [selectedModelName, setSelectedModelName] = useState(null);
@@ -44,51 +44,14 @@ export default function CommandCenter() {
 
     const retrievalK = appSettings.retrievalK;
     const llmSensitivity = appSettings.llmSensitivity;
-    const sensitivityProfile = getSensitivityProfile(llmSensitivity).label;
 
     setInput('');
     setMessages(prev => [...prev, { role: 'user', text: question }]);
     setLoading(true);
 
-    // Simulate telemetry steps
-    setTelemetry({
-      retrieve: { status: 'running', logs: [`Executing top-${retrievalK} semantic search...`] },
-    });
-
+    setMetadata(null);
     try {
-      // Step 1: Show retrieve running
-      setTimeout(() => {
-        setTelemetry(prev => ({
-          ...prev,
-          retrieve: { status: 'done', time: '~50ms', logs: ['Semantic search complete', `Top-${retrievalK} chunks selected`] },
-          reason: { status: 'running', logs: [`Synthesizing answer (${sensitivityProfile.toLowerCase()} mode)...`] },
-        }));
-      }, 300);
-
-      // Step 2: Show reason running
-      setTimeout(() => {
-        setTelemetry(prev => ({
-          ...prev,
-          reason: { ...prev.reason, status: 'done', time: '~1.5s', logs: ['Answer generated'] },
-          critique: { status: 'running', logs: ['Cross-referencing citations...', 'Checking for hallucinations...'] },
-        }));
-      }, 800);
-
       const result = await api.agentChat(question, retrievalK, selectedModel, selectedDoc, llmSensitivity);
-
-      // Step 3: All done
-      setTelemetry({
-        retrieve: { status: 'done', time: '~50ms', logs: ['Semantic search complete', `Found ${result.sources?.length || 0} chunks`] },
-        reason: { status: 'done', time: '~1.5s', logs: ['Answer synthesized from context'] },
-        critique: {
-          status: 'done', time: '~0.8s', logs: [
-            result.metadata?.grounded ? 'Answer is grounded ✓' : 'Answer flagged for review',
-            result.metadata?.critique_reason || 'Verification complete'
-          ]
-        },
-        summarize: { status: 'done', time: '~0.5s', logs: ['Citations preserved', 'Response polished'] },
-      });
-
       setMetadata(result.metadata);
       setMessages(prev => [...prev, {
         role: 'ai',
@@ -97,25 +60,23 @@ export default function CommandCenter() {
         sources: result.sources,
       }]);
 
-      addActivityEvent({
+      addActivityEvent(user.id, {
         type: 'query',
         status: 'success',
         question,
-        model: selectedModelName || selectedModel || 'Automatic',
+        model: selectedModelName || result.metadata.model || 'Keyword search',
         document: selectedDoc || 'All documents',
         sensitivity: llmSensitivity,
         retrievalK,
-        attempts: result.metadata?.attempts ?? 1,
+        modelCalls: result.metadata.embedding_calls + result.metadata.generation_calls,
       });
 
     } catch (err) {
       setMessages(prev => [...prev, {
         role: 'ai',
         text: `Error: ${err.message}`,
-        metadata: { attempts: 1, grounded: false },
-        sources: [],
       }]);
-      addActivityEvent({
+      addActivityEvent(user.id, {
         type: 'query',
         status: 'error',
         question,
@@ -125,11 +86,10 @@ export default function CommandCenter() {
         retrievalK,
         error: err.message,
       });
-      setTelemetry({});
     } finally {
       setLoading(false);
     }
-  }, [appSettings, input, loading, selectedDoc, selectedModel, selectedModelName]);
+  }, [appSettings, input, loading, selectedDoc, selectedModel, selectedModelName, user.id]);
 
   const handleKeyDown = (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -140,17 +100,16 @@ export default function CommandCenter() {
 
   return (
     <main className="flex-1 bg-base flex flex-col h-full overflow-hidden">
-      <div className="flex-1 flex overflow-hidden">
+      <div className="flex-1 flex flex-col sm:flex-row min-h-0 overflow-hidden">
         {/* Left: Document List */}
         <DocumentList selectedDoc={selectedDoc} onSelectDoc={setSelectedDoc} />
 
         {/* Center: Chat */}
-        <div className="flex-1 flex flex-col h-full bg-base relative">
+        <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-base relative">
           {/* Feed Header */}
           <div className="px-6 py-4 border-b border-border bg-base sticky top-0 z-10 flex justify-between items-center">
             <div>
               <h2 className="text-[20px] font-semibold tracking-[-0.01em] text-text-primary">Active Interrogation Session</h2>
-              <p className="text-[13px] font-medium tracking-[0.02em] text-text-secondary mt-1">Session ID: #REQ-{sessionCounter}-X</p>
             </div>
             <div className="flex gap-2 items-center">
               <ModelSelector 
@@ -183,7 +142,7 @@ export default function CommandCenter() {
               <div className="flex-1 flex flex-col items-center justify-center text-text-muted">
                 <span className="material-symbols-outlined text-[48px] mb-4 text-border-subtle" style={{ fontVariationSettings: "'wght' 200" }}>psychology</span>
                 <p className="text-[14px] text-center max-w-md">
-                  Ask a question about your uploaded documents. The multi-agent pipeline will retrieve, reason, critique, and summarize.
+                  Ask a question about your uploaded documents to find cited passages.
                 </p>
               </div>
             )}
@@ -205,16 +164,17 @@ export default function CommandCenter() {
               </div>
               <input
                 className="w-full bg-base border border-border text-text-primary text-[14px] rounded px-10 py-3 focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent transition-all placeholder-text-secondary"
-                placeholder="Interrogate the documents..."
+                placeholder="Ask about your documents"
+                maxLength={2000}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={handleKeyDown}
                 disabled={loading}
               />
               <div className="absolute inset-y-0 right-0 pr-2 flex items-center gap-2">
-                <button className="p-1.5 text-text-secondary hover:text-accent transition-colors rounded cursor-pointer">
+                <Link to="/dashboard" aria-label="Upload a document" className="p-1.5 text-text-secondary hover:text-accent transition-colors rounded">
                   <span className="material-symbols-outlined text-[20px]">attach_file</span>
-                </button>
+                </Link>
                 <button
                   onClick={sendQuery}
                   disabled={loading || !input.trim()}
@@ -225,17 +185,13 @@ export default function CommandCenter() {
               </div>
             </div>
             <div className="max-w-4xl mx-auto mt-2 flex justify-between items-center text-[12px] font-medium tracking-[0.02em] text-text-secondary">
-              <span>Press Enter to submit, Shift+Enter for new line</span>
-              <span className="flex items-center gap-1">
-                <span className="material-symbols-outlined text-[14px]">lock</span>
-                Encrypted Session
-              </span>
+              <span>Press Enter to submit</span>
             </div>
           </div>
         </div>
 
         {/* Right: Agent Telemetry */}
-        <AgentTelemetry telemetry={telemetry} metadata={metadata} modelName={selectedModelName} />
+        <AgentTelemetry loading={loading} metadata={metadata} />
       </div>
     </main>
   );

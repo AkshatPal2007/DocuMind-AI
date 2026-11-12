@@ -2,23 +2,23 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { BrainCircuit, Database, SearchCheck, ShieldCheck, Sparkles, X, ChevronRight, Play } from 'lucide-react';
 import Auth from './Auth';
-import { useAuth } from '../contexts/AuthContext';
+import { useAuth } from '../contexts/useAuth';
 
 const FEATURE_CARDS = [
   {
     icon: SearchCheck,
-    title: 'Semantic Document Search',
-    description: 'Go beyond keywords. Ask natural questions and retrieve the most relevant insights from your data instantly.',
+    title: 'Hybrid Document Search',
+    description: 'Combine full-text and semantic search to find exact terms and related passages.',
   },
   {
     icon: Sparkles,
-    title: 'Multi-Agent Intelligence',
-    description: 'Our specialized agents handle retrieval, reasoning, and critique to ensure grounded and accurate answers.',
+    title: 'Evidence Selection',
+    description: 'A model selects relevant passages from the documents you can access.',
   },
   {
     icon: ShieldCheck,
     title: 'Citations and Trust',
-    description: 'Every response is backed by document evidence. No hallucinations, just verifiable knowledge.',
+    description: 'Read excerpts with citations to the source document and page.',
   },
   {
     icon: Database,
@@ -28,8 +28,8 @@ const FEATURE_CARDS = [
 ];
 
 const WORKFLOW_STEPS = [
-  { title: 'Ingest', desc: 'Upload PDFs, DOCX, or TXT files securely.' },
-  { title: 'Index', desc: 'Documents are chunked and embedded for semantic retrieval.' },
+  { title: 'Ingest', desc: 'Upload PDF, DOCX, TXT, or CSV files.' },
+  { title: 'Index', desc: 'Index passages for keyword and semantic retrieval.' },
   { title: 'Interact', desc: 'Chat with your knowledge base via our command center.' },
   { title: 'Extract', desc: 'Receive grounded answers with pinpoint citations.' },
 ];
@@ -105,7 +105,7 @@ export default function Landing() {
             </h1>
             <p className="text-lg md:text-xl text-text-secondary leading-relaxed max-w-xl mb-10">
               Transform static PDFs and files into an interactive knowledge engine. 
-              Our multi-agent system retrieves, reasons, and synthesizes answers you can trust.
+              Find cited passages in your documents using hybrid search.
             </p>
             <div className="flex flex-wrap gap-4">
               <button
@@ -169,18 +169,18 @@ export default function Landing() {
           <div className="text-center mb-16">
             <h2 className="text-3xl font-bold mb-4">Precision Intelligence</h2>
             <p className="text-text-secondary max-w-2xl mx-auto">
-              DocuMind uses a specialized agentic workflow to ensure every answer is derived directly from your private documents.
+              DocuMind searches your private workspace and shows the passages behind each answer.
             </p>
           </div>
 
           <div className="grid md:grid-cols-2 lg:grid-cols-4 gap-6">
-            {FEATURE_CARDS.map(({ icon: Icon, title, description }) => (
-              <article key={title} className="glass p-8 rounded-2xl hover-lift border border-border/30">
+            {FEATURE_CARDS.map(feature => (
+              <article key={feature.title} className="glass p-8 rounded-2xl hover-lift border border-border/30">
                 <div className="h-12 w-12 bg-accent/10 rounded-xl flex items-center justify-center text-accent mb-6 border border-accent/20">
-                  <Icon size={24} />
+                  <feature.icon size={24} />
                 </div>
-                <h3 className="text-lg font-bold mb-3">{title}</h3>
-                <p className="text-sm text-text-secondary leading-relaxed">{description}</p>
+                <h3 className="text-lg font-bold mb-3">{feature.title}</h3>
+                <p className="text-sm text-text-secondary leading-relaxed">{feature.description}</p>
               </article>
             ))}
           </div>
@@ -296,6 +296,7 @@ export default function Landing() {
             </button>
 
             <Auth
+              key={authMode}
               embedded
               initialMode={authMode}
               onSuccess={() => {

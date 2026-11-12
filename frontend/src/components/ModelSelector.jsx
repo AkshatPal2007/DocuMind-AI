@@ -17,17 +17,17 @@ export default function ModelSelector({ selectedModel, onModelChange }) {
   const [models, setModels] = useState([]);
   const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [requestCount, setRequestCount] = useState(0);
 
   useEffect(() => {
-    api.getModels().then((m) => {
-      setModels(m);
-      // Auto-select first available model if none selected
-      if (!selectedModel && m.length > 0) {
-        onModelChange(m[0].id, m[0].name);
-      }
-      setLoading(false);
-    });
-  }, []);
+    let active = true;
+    api.getModels()
+      .then(items => { if (active) setModels(items); })
+      .catch(() => { if (active) setLoadFailed(true); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [requestCount]);
 
   const selected = models.find(m => m.id === selectedModel);
 
@@ -40,11 +40,23 @@ export default function ModelSelector({ selectedModel, onModelChange }) {
     );
   }
 
+  if (loadFailed) {
+    return (
+      <button type="button" className="text-[12px] text-accent cursor-pointer" onClick={() => {
+        setLoadFailed(false);
+        setLoading(true);
+        setRequestCount(count => count + 1);
+      }}>
+        Retry loading models
+      </button>
+    );
+  }
+
   if (models.length === 0) {
     return (
       <div className="flex items-center gap-2 text-[12px] text-red border border-red/30 bg-red-bg/20 px-3 py-1.5 rounded">
         <span className="material-symbols-outlined text-[14px]">warning</span>
-        No API keys configured
+        Keyword search only
       </div>
     );
   }
@@ -60,7 +72,7 @@ export default function ModelSelector({ selectedModel, onModelChange }) {
             {PROVIDER_ICONS[selected.provider]}
           </span>
         )}
-        <span className="text-text-primary">{selected?.name || 'Select Model'}</span>
+        <span className="text-text-primary">{selected?.name || 'Automatic model'}</span>
         <span className="material-symbols-outlined text-[14px] text-text-secondary">
           {open ? 'expand_less' : 'expand_more'}
         </span>
@@ -68,6 +80,10 @@ export default function ModelSelector({ selectedModel, onModelChange }) {
 
       {open && (
         <div className="absolute top-full mt-1 right-0 w-72 bg-surface-raised border border-border rounded shadow-xl z-50 overflow-hidden animate-fadeIn">
+          <button type="button" onClick={() => { onModelChange(null, null); setOpen(false); }}
+            className="w-full text-left px-3 py-2 text-[13px] hover:bg-base cursor-pointer">
+            Automatic model
+          </button>
           {/* Group by provider */}
           {['nvidia', 'gemini', 'groq'].map(provider => {
             const providerModels = models.filter(m => m.provider === provider);

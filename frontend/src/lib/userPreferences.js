@@ -43,26 +43,26 @@ export function getSensitivityProfile(value) {
   if (value <= 0.15) {
     return {
       label: 'Strict',
-      description: 'Most deterministic answers with minimal creativity.',
+      description: 'Favors consistent passage selection.',
     };
   }
 
   if (value <= 0.45) {
     return {
       label: 'Balanced',
-      description: 'Reliable but flexible responses for everyday usage.',
+      description: 'Allows limited variation among relevant passages.',
     };
   }
 
   if (value <= 0.75) {
     return {
       label: 'Exploratory',
-      description: 'Broader phrasing and more varied wording.',
+      description: 'Allows more variation in which passages are selected.',
     };
   }
 
   return {
-    label: 'Creative',
-    description: 'Highest variation and stylistic freedom.',
+    label: 'Varied',
+    description: 'Uses the highest permitted selection temperature.',
   };
 }

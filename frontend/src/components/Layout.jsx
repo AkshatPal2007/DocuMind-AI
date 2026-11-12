@@ -9,7 +9,7 @@ export default function Layout() {
     <div className="h-screen flex flex-col overflow-hidden">
       <Header />
       <div className="flex flex-1 overflow-hidden">
-        <Sidebar onUploadClick={() => navigate('/')} />
+        <Sidebar onUploadClick={() => navigate('/dashboard')} />
         <Outlet />
       </div>
     </div>

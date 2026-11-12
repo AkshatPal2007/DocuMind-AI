@@ -1,24 +1,36 @@
-# backend/schemas/response.py
+from typing import Literal
+
 from pydantic import BaseModel
-from typing import List, Optional
 
 
 class SourceChunk(BaseModel):
-    """A single retrieved chunk returned alongside the answer."""
     content: str
-    source: Optional[str] = None
-    page: Optional[int] = None
+    source: str
+    page: int | None = None
     score: float
 
 
+class QueryMetadata(BaseModel):
+    retrieval: Literal["hybrid", "lexical", "lexical_fallback"]
+    retrieved_chunks: int
+    retrieval_ms: float
+    embedding_calls: int = 0
+    generation_calls: int = 0
+    generation_ms: float | None = None
+    verification_ms: float | None = None
+    grounded: bool = False
+    status: Literal["verified_excerpts", "abstained", "invalid_selection", "retrieval_only"] = "abstained"
+    model: str | None = None
+
+
 class ChatResponse(BaseModel):
-    """Non-streaming response for the /api/chat endpoint."""
     question: str
     answer: str
-    sources: List[SourceChunk]
+    sources: list[SourceChunk]
+    metadata: QueryMetadata
 
 
 class QueryResponse(BaseModel):
-    """Response for the /api/query (retrieval-only) endpoint."""
     query: str
-    results: List[SourceChunk]
+    results: list[SourceChunk]
+    metadata: QueryMetadata

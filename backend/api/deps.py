@@ -1,62 +1,102 @@
-# backend/api/deps.py
-"""
-FastAPI Dependency Injection — provides shared resources to route handlers.
+import asyncio
+from dataclasses import dataclass
+from time import monotonic
+from uuid import UUID
 
-Usage in routes:
-    from backend.api.deps import get_vector_db, get_settings
+import httpx
+import jwt
+from fastapi import Depends, HTTPException, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-    @router.post("/upload")
-    async def upload(settings: Settings = Depends(get_settings)):
-        ...
-"""
+from backend.core.config import settings
+from backend.services.db_service import DocumentStore
 
-from fastapi import Depends, HTTPException, status
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from jose import jwt, JWTError
-
-from backend.core.config import Settings, settings
-from backend.services.vector_db_service import VectorDBService, vector_db
-from backend.core.logger import get_logger
-
-logger = get_logger(__name__)
-security = HTTPBearer()
-
-def get_settings() -> Settings:
-    """Inject the global settings object."""
-    return settings
+security = HTTPBearer(auto_error=False)
 
 
-def get_vector_db() -> VectorDBService:
-    """Inject the vector database service."""
-    return vector_db
+@dataclass(frozen=True)
+class Session:
+    user_id: str
+    token: str
 
 
-def get_upload_dir() -> str:
-    """Inject the upload directory path."""
-    return settings.UPLOAD_DIR
+class AuthVerifier:
+    def __init__(self, client: httpx.AsyncClient):
+        self.client = client
+        self.keys = {}
+        self.refresh_after = 0.0
+        self.refresh_on_miss_after = 0.0
+        self.lock = asyncio.Lock()
 
-from backend.services.db_service import db_service
+    def has_fresh_keys(self, key_id):
+        now = monotonic()
+        return now < self.refresh_after and (key_id in self.keys or now < self.refresh_on_miss_after)
 
-def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)) -> str:
-    """Verify Supabase JWT token and return user ID."""
-    token = credentials.credentials
-    if not settings.SUPABASE_URL or not settings.SUPABASE_KEY:
-        logger.warning("Supabase configuration missing on server.")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Auth configuration missing on server."
-        )
-    
-    try:
-        # Use the Supabase client to verify the token securely online
-        res = db_service.supabase.auth.get_user(token)
-        if not res or not res.user:
-            raise HTTPException(status_code=401, detail="Invalid authentication credentials")
-        return res.user.id
-    except Exception as e:
-        logger.error(f"JWT verification failed: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Could not validate credentials",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+    async def signing_keys(self, issuer, key_id):
+        if self.has_fresh_keys(key_id):
+            return self.keys
+        async with self.lock:
+            if self.has_fresh_keys(key_id):
+                return self.keys
+            response = await self.client.get(f"{issuer}/.well-known/jwks.json")
+            response.raise_for_status()
+            self.keys = {key["kid"]: key for key in response.json()["keys"]}
+            now = monotonic()
+            self.refresh_after = now + 600
+            self.refresh_on_miss_after = now + 30
+        return self.keys
+
+    async def verify(self, token):
+        if not settings.SUPABASE_URL or not settings.SUPABASE_PUBLISHABLE_KEY:
+            raise HTTPException(503, "Authentication is not configured.")
+
+        issuer = f"{settings.SUPABASE_URL}/auth/v1"
+        try:
+            header = jwt.get_unverified_header(token)
+            algorithm = header.get("alg")
+            if algorithm == "HS256":
+                response = await self.client.get(f"{issuer}/user", headers={
+                    "apikey": settings.SUPABASE_PUBLISHABLE_KEY,
+                    "Authorization": f"Bearer {token}",
+                })
+                response.raise_for_status()
+                user_id = response.json()["id"]
+            elif algorithm in {"RS256", "ES256"} and isinstance(header.get("kid"), str):
+                keys = await self.signing_keys(issuer, header["kid"])
+                key = jwt.PyJWK.from_dict(keys[header["kid"]])
+                if algorithm != key.algorithm_name:
+                    raise ValueError("Unexpected signing algorithm.")
+                claims = jwt.decode(
+                    token, key.key, algorithms=[algorithm], audience="authenticated", issuer=issuer,
+                    options={"require": ["exp", "sub", "iat"]},
+                )
+                if claims.get("role") != "authenticated":
+                    raise ValueError("Unexpected token role.")
+                user_id = claims["sub"]
+            else:
+                raise ValueError("Unsupported token signature.")
+            return Session(str(UUID(user_id)), token)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code not in {400, 401, 403}:
+                raise HTTPException(503, "Authentication is temporarily unavailable.") from None
+        except httpx.RequestError:
+            raise HTTPException(503, "Authentication is temporarily unavailable.") from None
+        except (jwt.PyJWTError, ValueError, TypeError, KeyError):
+            pass
+        raise invalid_session()
+
+
+def invalid_session():
+    return HTTPException(401, "Sign in to continue.", headers={"WWW-Authenticate": "Bearer"})
+
+
+async def get_current_user(
+    request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(security)
+) -> Session:
+    if credentials is None or len(credentials.credentials) > 8192:
+        raise invalid_session()
+    return await request.app.state.auth.verify(credentials.credentials)
+
+
+def get_store(request: Request) -> DocumentStore:
+    return request.app.state.store

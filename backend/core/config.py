@@ -1,84 +1,38 @@
-# backend/core/config.py
-"""
-Centralized configuration — single source of truth for all settings.
-
-Instead of scattering os.getenv() and hardcoded paths everywhere,
-every module imports `settings` from here.
-"""
-
 import os
-from pathlib import Path
+
 from dotenv import load_dotenv
 
 load_dotenv()
 
-# ── Project Root ─────────────────────────────────────────────────────────
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+EMBEDDING_DIMENSIONS = 768
+EMBEDDING_BATCH_SIZE = 25
 
 
 class Settings:
-    """Application settings loaded from environment + sensible defaults."""
+    SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
+    SUPABASE_PUBLISHABLE_KEY = os.getenv("SUPABASE_PUBLISHABLE_KEY", "")
+    SUPABASE_KEY = os.getenv("SUPABASE_KEY", "")
 
-    # ── Directories ──────────────────────────────────────────────────────
-    UPLOAD_DIR: str = str(PROJECT_ROOT / "data" / "uploads")
-    CHROMA_DIR: str = str(PROJECT_ROOT / "data" / "chroma_db")
-    RAW_DIR: str = str(PROJECT_ROOT / "data" / "raw")
-    PROCESSED_DIR: str = str(PROJECT_ROOT / "data" / "processed")
-    EMBEDDINGS_DIR: str = str(PROJECT_ROOT / "data" / "embeddings")
-    EVAL_DIR: str = str(PROJECT_ROOT / "data" / "eval")
+    GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+    EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "gemini-embedding-001")
+    if EMBEDDING_MODEL not in {"gemini-embedding-001", "gemini-embedding-2"}:
+        raise ValueError("EMBEDDING_MODEL must be gemini-embedding-001 or gemini-embedding-2.")
+    NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY", "")
+    GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+    DEFAULT_MODEL_ID = os.getenv("DEFAULT_MODEL_ID", "")
 
-    # ── API Keys ─────────────────────────────────────────────────────────
-    GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
-    NVIDIA_API_KEY: str = os.getenv("NVIDIA_API_KEY", "")
-    GROQ_API_KEY: str = os.getenv("GROQ_API_KEY", "")
-    
-    # ── Supabase ─────────────────────────────────────────────────────────
-    SUPABASE_URL: str = os.getenv("SUPABASE_URL", "")
-    SUPABASE_KEY: str = os.getenv("SUPABASE_KEY", "")
-    SUPABASE_JWT_SECRET: str = os.getenv("SUPABASE_JWT_SECRET", "")
-
-    # ── Embedding Model ──────────────────────────────────────────────────
-    EMBEDDING_MODEL: str = os.getenv(
-        "EMBEDDING_MODEL", "BAAI/bge-base-en-v1.5"
-    )
-    EMBEDDING_DEVICE: str = os.getenv("EMBEDDING_DEVICE", "cpu")
-
-    # ── Chunking Defaults ────────────────────────────────────────────────
-    CHUNK_SIZE: int = int(os.getenv("CHUNK_SIZE", "1000"))
-    CHUNK_OVERLAP: int = int(os.getenv("CHUNK_OVERLAP", "200"))
-
-    # ── Retrieval Defaults ───────────────────────────────────────────────
-    DEFAULT_K: int = int(os.getenv("DEFAULT_K", "6"))
-
-    # ── LLM Defaults ────────────────────────────────────────────────────
-    DEFAULT_MODEL_ID: str = os.getenv(
-        "DEFAULT_MODEL_ID", "nvidia/meta/llama-3.3-70b-instruct"
-    )
-
-    # ── Server ───────────────────────────────────────────────────────────
-    CORS_ORIGINS: list = [
-        "http://localhost:3000",
-        "http://localhost:5173",
-        "http://127.0.0.1:3000",
-        "https://documind-weld.vercel.app",
-        "https://80e0-160-202-36-121.ngrok-free.app",
+    CORS_ORIGINS = [
+        origin.strip().rstrip("/")
+        for origin in os.getenv(
+            "CORS_ORIGINS", "http://localhost:3000,http://localhost:5173"
+        ).split(",")
+        if origin.strip()
     ]
 
-    # ── Pipeline ─────────────────────────────────────────────────────────
-    MAX_RETRIES: int = int(os.getenv("MAX_RETRIES", "2"))
-
-    def __init__(self):
-        """Ensure all data directories exist on startup."""
-        for d in [
-            self.UPLOAD_DIR,
-            self.CHROMA_DIR,
-            self.RAW_DIR,
-            self.PROCESSED_DIR,
-            self.EMBEDDINGS_DIR,
-            self.EVAL_DIR,
-        ]:
-            os.makedirs(d, exist_ok=True)
+    QUERIES_PER_USER = int(os.getenv("QUERIES_PER_USER", "30"))
+    QUERIES_GLOBAL = int(os.getenv("QUERIES_GLOBAL", "150"))
+    UPLOADS_PER_USER = int(os.getenv("UPLOADS_PER_USER", "5"))
+    UPLOADS_GLOBAL = int(os.getenv("UPLOADS_GLOBAL", "20"))
 
 
-# ── Singleton ────────────────────────────────────────────────────────────
 settings = Settings()

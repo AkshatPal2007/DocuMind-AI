@@ -6,7 +6,8 @@ import Activity from './pages/Activity';
 import Settings from './pages/Settings';
 import Auth from './pages/Auth';
 import Landing from './pages/Landing';
-import { AuthProvider, useAuth } from './contexts/AuthContext';
+import { AuthProvider } from './contexts/AuthContext';
+import { useAuth } from './contexts/useAuth';
 
 function ProtectedRoute({ children }) {
   const { session } = useAuth();

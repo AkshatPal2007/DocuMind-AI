@@ -1,112 +1,56 @@
 import { supabase } from '../lib/supabase';
 
-const API_BASE = import.meta.env.VITE_API_BASE || '/api';
+const API_BASE = (import.meta.env.VITE_API_BASE || '/api').replace(/\/$/, '');
 
-async function getAuthHeaders() {
-  const { data: { session } } = await supabase.auth.getSession();
-  return session ? { 'Authorization': `Bearer ${session.access_token}` } : {};
+async function request(path, options = {}, authenticated = true) {
+  const headers = { ...options.headers };
+  if (authenticated) {
+    const { data: { session } } = await supabase.auth.getSession();
+    if (session) headers.Authorization = `Bearer ${session.access_token}`;
+  }
+
+  let response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, { ...options, headers });
+  } catch {
+    throw new Error('The API could not be reached. The demo may be waking up. Try again shortly.');
+  }
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data) {
+    const detail = data?.detail;
+    throw new Error(
+      typeof detail === 'string' ? detail :
+        Array.isArray(detail) ? detail[0]?.msg :
+          'The API did not return a response. Try again shortly.',
+    );
+  }
+  return data;
 }
 
 export const api = {
-  async uploadFile(file) {
-    const formData = new FormData();
-    formData.append('file', file);
-    const headers = await getAuthHeaders();
-    const res = await fetch(`${API_BASE}/upload`, {
-      method: 'POST',
-      headers: { ...headers },
-      body: formData
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: res.statusText }));
-      throw new Error(err.detail || 'Upload failed');
-    }
-    return res.json();
+  uploadFile(file) {
+    const body = new FormData();
+    body.append('file', file);
+    return request('/upload', { method: 'POST', body });
   },
 
-  async agentChat(question, k = 6, model = null, fileName = null, temperature = null) {
-    const body = { question, k };
-    if (model) body.model = model;
-    if (fileName) body.file_name = fileName;
-    if (typeof temperature === 'number') body.temperature = temperature;
-    const headers = await getAuthHeaders();
-    const res = await fetch(`${API_BASE}/agent-chat`, {
+  agentChat(question, k = 6, model = null, fileName = null, temperature = null) {
+    return request('/agent-chat', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...headers },
-      body: JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question, k, model, file_name: fileName, temperature }),
     });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: res.statusText }));
-      throw new Error(err.detail || 'Query failed');
-    }
-    return res.json();
-  },
-
-  async directChat(question, k = 6, model = null, temperature = null) {
-    const body = { question, k };
-    if (model) body.model = model;
-    if (typeof temperature === 'number') body.temperature = temperature;
-    const headers = await getAuthHeaders();
-    const res = await fetch(`${API_BASE}/chat?stream=false`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...headers },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: res.statusText }));
-      throw new Error(err.detail || 'Query failed');
-    }
-    return res.json();
   },
 
   async getModels() {
-    const headers = await getAuthHeaders();
-    const res = await fetch(`${API_BASE}/models`, {
-      headers: { ...headers }
-    });
-    if (!res.ok) return [];
-    const data = await res.json();
-    return data.models || [];
+    return (await request('/models', {}, false)).models;
   },
 
   async getFiles() {
-    const headers = await getAuthHeaders();
-    const res = await fetch(`${API_BASE}/files`, {
-      headers: { ...headers }
-    });
-    if (!res.ok) return [];
-    const data = await res.json();
-    return data.files || [];
+    return (await request('/files')).files;
   },
 
-  async deleteFile(fileName) {
-    const headers = await getAuthHeaders();
-    const res = await fetch(`${API_BASE}/files/${encodeURIComponent(fileName)}`, {
-      method: 'DELETE',
-      headers: { ...headers }
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: res.statusText }));
-      throw new Error(err.detail || 'Delete failed');
-    }
-    return res.json();
-  }
-};
-
-// Workspace localStorage persistence
-const WS_KEY = 'documind_workspace_docs';
-
-export const workspace = {
-  getDocs() {
-    try { return JSON.parse(localStorage.getItem(WS_KEY) || '[]'); }
-    catch { return []; }
+  deleteFile(fileName) {
+    return request(`/files/${encodeURIComponent(fileName)}`, { method: 'DELETE' });
   },
-  addDoc(doc) {
-    const docs = this.getDocs();
-    const idx = docs.findIndex(d => d.name === doc.name);
-    if (idx !== -1) docs[idx] = doc;
-    else docs.push(doc);
-    localStorage.setItem(WS_KEY, JSON.stringify(docs));
-  },
-  getCount() { return this.getDocs().length; },
 };

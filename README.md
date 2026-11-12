@@ -1,370 +1,86 @@
-<div align="center">
-
 # DocuMind AI
 
-**An intelligent, multi-tenant document interrogation platform powered by a LangGraph multi-agent pipeline.**
+DocuMind is a multi-tenant document Q&A application that returns cited excerpts from a user's documents. It combines PostgreSQL full-text search with pgvector similarity search to handle exact terms and paraphrases. The model selects ranges of source sentences or table rows, and the API renders the indexed text with document names and PDF page numbers.
 
-Upload documents, ask questions in natural language, and receive grounded answers with citations.
+[Architecture and audit](ARCHITECTURE.md) · [Original project walkthrough](https://youtu.be/hUuXzAPu3aU)
 
-[![Python](https://img.shields.io/badge/Python-3.11%2B-blue?style=flat-square&logo=python)](https://python.org)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.136-009688?style=flat-square&logo=fastapi)](https://fastapi.tiangolo.com)
-[![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react)](https://react.dev)
-[![Supabase](https://img.shields.io/badge/Supabase-Auth%20%2B%20Postgres-3ECF8E?style=flat-square&logo=supabase)](https://supabase.com)
-[![LangGraph](https://img.shields.io/badge/LangGraph-Orchestration-FF6B6B?style=flat-square)](https://langchain-ai.github.io/langgraph/)
-[![ChromaDB](https://img.shields.io/badge/ChromaDB-Vector%20Store-orange?style=flat-square)](https://trychroma.com)
-[![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?style=flat-square&logo=docker)](https://docker.com)
+## How it works
 
-</div>
+1. The API parses PDF, TXT, DOCX, or CSV in a bounded subprocess. It chunks the extracted text and optionally sends the chunks to Gemini for batched embeddings.
+2. Supabase Postgres stores document metadata and passages in one transaction. Repeat uploads with identical content, filename, and embedding configuration reuse the current index. Deleting a document removes its passages in the same transaction.
+3. A SQL function searches the authenticated user's documents and fuses keyword and vector rankings. It prioritizes exact identifiers such as `ZX-201`, including matches in filenames, reserves candidates for each recognized identifier in a comparison, and removes identical passages from the same document page. An optional filename filter scopes both retrieval paths.
+4. One model call selects ranges of numbered evidence units from the retrieved passages. The API checks the ranges and the coverage of recognized identifiers, then copies the exact stored text. It abstains when the evidence is missing or the selection fails validation.
 
----
+A normal uncached hybrid answer makes one embedding call and one evidence-selection call. A cached question embedding saves the first call. Empty document scopes use zero provider calls. Scopes with only lexical data skip embedding, and an embedding outage falls back to keyword search. With no provider key, DocuMind labels the results as retrieved passages.
 
-## What is DocuMind?
+The grounding check establishes excerpt provenance. Relevance and completeness depend on retrieval and selection, and the quoted documents may contain inaccurate information.
 
-DocuMind is a **production-ready, AI-powered document Q&A platform** that lets users upload documents (PDF, TXT, CSV) and interrogate them using natural language. Unlike simple RAG chatbots, DocuMind runs a full **multi-agent reasoning pipeline** that retrieves relevant content, generates a grounded answer, self-critiques it, and refines the output — all in real time.
+## Run locally
 
-Every user gets their own private workspace. Documents uploaded by User A are never accessible to User B.
+1. Create a Supabase project. In the SQL Editor, apply [001_hybrid_rag.sql](migrations/001_hybrid_rag.sql) followed by [002_evidence_retrieval.sql](migrations/002_evidence_retrieval.sql). If you already applied 001, run 002 on its own.
+2. Copy [.env.example](.env.example) to `.env`. Set the Supabase URL, publishable key (or legacy anon key), and secret key (or legacy service-role key). Add a Gemini API key to enable hybrid retrieval and evidence selection.
+3. Copy [frontend/.env.example](frontend/.env.example) to `frontend/.env` and set the public Supabase URL and key.
 
----
-
-## Intro Video
-
-<p align="center">
-    <a href="https://youtu.be/hUuXzAPu3aU?si=F0lRuobhi70Ylzhc" target="_blank" rel="noopener noreferrer">
-        <img src="https://img.youtube.com/vi/hUuXzAPu3aU/maxresdefault.jpg" alt="Watch the DocuMind intro video" width="900" />
-    </a>
-</p>
-
-<p align="center">
-    <a href="https://youtu.be/hUuXzAPu3aU?si=F0lRuobhi70Ylzhc"><strong>▶ Watch DocuMind Intro Video</strong></a>
-</p>
-
----
-
-## Architecture Overview
-
-![DocuMind Architecture Diagram](frontend/public/diagram.png)
-
-```
-User Query
-    │
-    ▼
-┌─────────────────┐     ┌─────────────────┐     ┌──────────────────┐     ┌──────────────────┐
-│  Retrieval Agent │────▶│ Reasoning Agent │────▶│  Critique Agent  │────▶│  Summary Agent   │
-│                  │     │                 │     │                  │     │                  │
-│ Hybrid semantic  │     │  LLM generates  │     │ Checks grounding │     │ Polishes answer  │
-│ search on ChromaDB│    │  raw answer     │     │ & detects false  │     │ with citations   │
-│ filtered by user │     │  with citations │     │ refusals. Retries│     │                  │
-└─────────────────┘     └─────────────────┘     │ up to 2 times if │     └──────────────────┘
-                                                  │ not grounded     │
-                                                  └──────────────────┘
-```
-
-**Key Design Principles:**
-- **Grounded answers only** — the Critique Agent verifies every answer against the source chunks before it reaches the user.
-- **Multi-tenant isolation** — every ChromaDB query and Postgres record is scoped to the authenticated user's ID.
-- **Provider-agnostic LLM routing** — supports Gemini, NVIDIA NIM, and Groq; switch models per query from the UI.
-- **Self-healing retrieval** — if the Critique Agent flags an answer as ungrounded, the pipeline rewrites the query and retries automatically.
-- **Operator controls** — response sensitivity and retrieval depth can be adjusted from the Settings panel.
-
----
-
-## Features
-
-| Feature | Details |
-|---|---|
-| **Document Upload** | PDF, TXT, CSV support up to 50MB with intelligent chunking (glossary, table, reference, content) |
-| **Multi-Agent Pipeline** | LangGraph stateful graph with 4 specialized agents: Retrieval → Reasoning → Critique → Summary |
-| **Semantic Search** | HuggingFace embeddings (`BAAI/bge-base-en-v1.5`) stored in ChromaDB with user-scoped metadata filters |
-| **Authentication** | Supabase Auth (email/password) with JWT validation; full per-user data isolation |
-| **Multi-Tenant** | Users only see and query their own documents — enforced at both the API and database (Postgres RLS) layers |
-| **Self-Healing Storage** | Fully purges orphaned document vectors across Postgres, disk, and ChromaDB upon source deletion |
-| **Source Citations** | Every answer includes `[Source N]` citations referencing the exact document, page, and relevance score |
-| **Self-Critique & Retry** | Critique Agent detects hallucinations and false refusals; rewrites the retrieval query and retries up to 2 times |
-| **Multi-Provider LLM** | Switch between Gemini 2.5 Flash, Llama 3.3 70B (NVIDIA / Groq), MiniMax m2.7 from the UI |
-| **Agent Telemetry** | Live sidebar shows each agent's status (Waiting → Processing → Complete) in real time |
-| **Runtime Controls** | Settings panel supports configurable LLM sensitivity (temperature) and retrieval depth (top-k) |
-| **Activity Log** | Activity panel shows recent query outcomes, model selection, scope, and execution settings |
-| **Docker Ready** | Single `docker-compose up` brings up the full stack (FastAPI backend + React frontend via Nginx) |
-
----
-
-## Tech Stack
-
-### Backend
-- **[FastAPI](https://fastapi.tiangolo.com/)** — async REST API
-- **[LangGraph](https://langchain-ai.github.io/langgraph/)** — stateful multi-agent orchestration
-- **[ChromaDB](https://trychroma.com/)** — local vector database for semantic search
-- **[Sentence-Transformers](https://sbert.net/)** — local embedding model (`BAAI/bge-base-en-v1.5`)
-- **[Supabase](https://supabase.com/)** — authentication (Auth) + PostgreSQL for file metadata
-- **[python-docx](https://python-docx.readthedocs.io/) / [pypdf](https://pypdf.readthedocs.io/)** — document parsing
-
-### Frontend
-- **[React 19](https://react.dev/)** — component-based UI
-- **[Vite](https://vitejs.dev/)** — fast dev server and bundler
-- **[Supabase JS](https://supabase.com/docs/reference/javascript)** — client-side auth session management
-- **[Lucide React](https://lucide.dev/)** — icon library
-- **Vanilla CSS** — custom design system, dark theme, glassmorphism
-
-### Infrastructure
-- **[Docker + Docker Compose](https://docker.com/)** — containerized deployment
-- **[Nginx](https://nginx.org/)** — serves the React frontend in production
-- **[Uvicorn](https://www.uvicorn.org/)** — ASGI server for FastAPI
-
-### LLM Providers
-- **[Google Gemini](https://ai.google.dev/)** — Gemini 2.5 Flash
-- **[NVIDIA NIM](https://build.nvidia.com/)** — Llama 3.3 70B, Llama 3.1 8B, MiniMax m2.7
-- **[Groq](https://groq.com/)** — Llama 3.1 8B (ultra-fast inference), Llama 3.3 70B
-
----
-
-## Project Structure
-
-```
-DocuMind/
-├── backend/
-│   ├── agents/                  # Specialized AI agents
-│   │   ├── retrieval_agent.py   # Hybrid semantic search
-│   │   ├── reasoning_agent.py   # LLM answer generation
-│   │   ├── critique_agent.py    # Grounding checker + retry logic
-│   │   └── summary_agent.py     # Answer polisher
-│   ├── api/
-│   │   ├── deps.py              # JWT auth dependency (Supabase)
-│   │   └── routes/              # FastAPI route handlers
-│   │       ├── upload.py        # Document ingestion endpoint
-│   │       ├── chat.py          # Direct RAG + multi-agent chat
-│   │       ├── files.py         # User document listing
-│   │       └── query.py         # Direct vector search
-│   ├── core/
-│   │   ├── config.py            # Centralized settings (env vars)
-│   │   └── logger.py            # Structured logging
-│   ├── orchestrator/
-│   │   └── langgraph_flow.py    # LangGraph pipeline definition
-│   ├── services/
-│   │   ├── ingestion.py         # Document parsing + chunking pipeline
-│   │   ├── vector_db_service.py # ChromaDB wrapper
-│   │   ├── db_service.py        # Supabase Postgres client
-│   │   └── llm_provider.py      # Unified multi-provider LLM router
-│   └── utils/
-│       ├── chunking.py          # Smart chunk-type detection
-│       └── pdf_parser.py        # PDF text extraction
-├── ml/
-│   ├── embeddings/embedder.py   # Sentence-Transformers wrapper
-│   └── retriever/hybrid_search.py # ChromaDB semantic search + filters
-├── frontend/
-│   ├── src/
-│   │   ├── contexts/AuthContext.jsx  # Global auth state
-│   │   ├── lib/
-│   │   │   ├── supabase.js           # Supabase client
-│   │   │   ├── userPreferences.js    # Settings persistence
-│   │   │   └── activityLog.js        # Local activity history
-│   │   ├── pages/
-│   │   │   ├── Auth.jsx              # Login / Register page
-│   │   │   ├── CommandCenter.jsx     # Main app interface
-│   │   │   ├── Settings.jsx          # Runtime controls
-│   │   │   └── Activity.jsx          # Query activity history
-│   │   ├── components/
-│   │   │   ├── chat/AgentTelemetry.jsx  # Live agent status panel
-│   │   │   ├── chat/ChatMessages.jsx    # Chat message renderer
-│   │   │   └── chat/DocumentList.jsx    # Sidebar document list
-│   │   └── api/client.js              # Authenticated API client
-│   ├── public/                        # Static assets
-│   └── .env.example                   # Frontend env template
-├── data/
-│   ├── uploads/                 # Uploaded files (gitignored)
-│   └── chroma_db/               # Vector database (gitignored)
-├── schema.sql                   # Supabase Postgres schema + RLS
-├── docker-compose.yml           # Full-stack compose config
-├── requirements.txt             # Python dependencies
-├── .env.example                 # Backend env template
-└── README.md
-```
-
----
-
-## Quick Start
-
-### Prerequisites
-- **Python 3.11+**
-- **Node.js 20+**
-- **Git**
-- A free [Supabase](https://supabase.com) account
-- At least one LLM API key ([Gemini](https://ai.google.dev/), [NVIDIA](https://build.nvidia.com/), or [Groq](https://console.groq.com/))
-
----
-
-### 1. Clone the Repository
+Use Python 3.13 and Node.js 22.22 or compatible versions supported by the lockfile.
 
 ```bash
-git clone https://github.com/AkshatPal2007/DocuMind-AI.git
-cd DocuMind-AI
+python -m pip install -r requirements.txt
+python -m uvicorn backend.main:app --reload
 ```
 
----
-
-### 2. Set up Supabase
-
-1. Go to [supabase.com](https://supabase.com) and create a new project.
-2. In your project dashboard, navigate to **SQL Editor** and run the contents of `schema.sql` to create the `files` table and Row Level Security policies.
-3. From **Project Settings → API**, copy:
-   - **Project URL** (e.g. `https://xxxx.supabase.co`)
-   - **`anon` public key** (for the frontend)
-   - **`service_role` secret key** (for the backend)
-   - **JWT Secret** (from Settings → API → JWT Settings)
-
----
-
-### 3. Configure Environment Variables
-
-**Backend** — copy and fill in the root `.env`:
-```bash
-cp .env.example .env
-```
-```env
-GEMINI_API_KEY=your-gemini-key          # Get from aistudio.google.com
-NVIDIA_API_KEY=your-nvidia-key          # Get from build.nvidia.com
-GROQ_API_KEY=your-groq-key             # Get from console.groq.com
-
-SUPABASE_URL=https://xxxx.supabase.co  # From Supabase Settings > API
-SUPABASE_KEY=your-service-role-key     # Use the service_role key (not anon)
-SUPABASE_JWT_SECRET=your-jwt-secret    # From Supabase Settings > API > JWT
-```
-
-**Frontend** — copy and fill in `frontend/.env`:
-```bash
-cp frontend/.env.example frontend/.env
-```
-```env
-VITE_SUPABASE_URL=https://xxxx.supabase.co  # Same URL as above
-VITE_SUPABASE_ANON_KEY=your-anon-key        # Use the anon key (not service_role)
-```
-
-> **Note:** You only need one LLM provider key to get started. Gemini or Groq both have generous free tiers.
-
----
-
-### 4. Option A — Run with Docker (Recommended for Production)
-
-```bash
-docker-compose up -d --build
-```
-
-- Frontend → `http://localhost`
-- Backend API → `http://localhost:8000`
-- API Docs → `http://localhost:8000/docs`
-
----
-
-### 5. Option B — Run Locally (Recommended for Development)
-
-#### Backend
-
-```bash
-# Create and activate a virtual environment
-python3 -m venv venv
-source venv/bin/activate          # On Windows: venv\Scripts\activate
-
-# Install dependencies
-pip install -r requirements.txt
-
-# Start the backend server
-uvicorn backend.main:app --reload
-```
-
-The API will be live at `http://localhost:8000`.
-Interactive API docs at `http://localhost:8000/docs`.
-
-#### Frontend
+In another terminal:
 
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
-The app will open at `http://localhost:5173`.
+Open `http://localhost:3000`. Use `http://localhost:8000/docs` to explore the API and `/healthz` to check liveness. Alternatively, run `docker compose up --build` from the project root using the same root environment file, then open `http://localhost`.
 
----
+## Deploy on Render
 
-## Getting Your API Keys
+1. In your Supabase project's SQL Editor, apply [001_hybrid_rag.sql](migrations/001_hybrid_rag.sql), then [002_evidence_retrieval.sql](migrations/002_evidence_retrieval.sql). For an existing DocuMind database, apply only migrations you have yet to run. Copy the project URL, publishable key, and secret key from Supabase. Create a Gemini API key in Google AI Studio for hybrid search and evidence selection. [Supabase API keys](https://supabase.com/docs/guides/api/api-keys) · [Gemini API keys](https://ai.google.dev/gemini-api/docs/api-key)
+2. In Render, choose **New → Blueprint**, connect `AkshatPal2007/DocuMind-AI`, and select the `main` branch. Use the root [render.yaml](render.yaml). It creates `documind-api` as a Free web service and `documind-web` as a static site. Enter the values below during Blueprint setup. [Render Blueprints](https://render.com/docs/infrastructure-as-code)
 
-| Provider | Free Tier | Link |
-|---|---|---|
-| **Google Gemini** | Yes — 1500 req/day for Flash | [aistudio.google.com](https://aistudio.google.com/app/apikey) |
-| **NVIDIA NIM** | Yes — credits on sign-up | [build.nvidia.com](https://build.nvidia.com) |
-| **Groq** | Yes — fast inference free tier | [console.groq.com](https://console.groq.com/keys) |
-| **Supabase** | Yes — generous free tier | [supabase.com](https://supabase.com) |
+| Service | Environment variable | Value |
+| --- | --- | --- |
+| `documind-api` | `SUPABASE_URL` | Supabase project URL, such as `https://<project-ref>.supabase.co` |
+| `documind-api` | `SUPABASE_PUBLISHABLE_KEY` | Supabase publishable key or legacy anon key |
+| `documind-api` | `SUPABASE_KEY` | Supabase secret key or legacy service-role key |
+| `documind-api` | `GEMINI_API_KEY` | Google AI Studio API key |
+| `documind-api` | `CORS_ORIGINS` | Frontend origin, for example `https://documind-web.onrender.com` |
+| `documind-web` | `VITE_SUPABASE_URL` | Same Supabase project URL |
+| `documind-web` | `VITE_SUPABASE_ANON_KEY` | Same Supabase publishable key |
+| `documind-web` | `VITE_API_BASE` | Public API URL ending in `/api`, for example `https://documind-api.onrender.com/api` |
 
----
+3. After Render assigns the public URLs, check `CORS_ORIGINS` and `VITE_API_BASE` against them. Update and deploy the affected service if its URL changed. The frontend reads `VITE_*` variables at build time, so a frontend environment change requires a new build. Keep the Supabase secret key and Gemini key on `documind-api`.
+4. In Supabase, open **Authentication → URL Configuration** and set **Site URL** to the frontend's public URL. For a private smoke test, use a confirmed test account. For public sign-ups with email confirmation, configure custom SMTP. [Supabase redirects](https://supabase.com/docs/guides/auth/redirect-urls) · [Supabase SMTP](https://supabase.com/docs/guides/auth/auth-smtp)
+5. Open the API's `/healthz` endpoint and check for `{"status":"ok"}`. Sign in on the frontend and upload a TXT file containing `The ZX-201 warranty lasts two years.` Ask about the ZX-201 warranty and check for the cited sentence. Ask about ZX-999 and check that DocuMind abstains. Redeploy the API and confirm the indexed document is still available.
 
-## How It Works
+Render Free provides 512 MB RAM and 0.1 CPU and wakes after idle spin-down. The $7/month 0.5 CPU plan keeps the API warm with the same memory limit. Supabase Free and model providers have their own quotas. Use public or synthetic demo documents when using free inference services. [Render compute plans](https://render.com/docs/compute-plans) · [Render free limits](https://render.com/docs/free) · [Render pricing](https://render.com/pricing) · [Supabase pricing](https://supabase.com/pricing) · [Gemini terms](https://ai.google.dev/gemini-api/terms)
 
-### Document Ingestion Pipeline
-1. **Upload** — user uploads a PDF/TXT/CSV via the UI.
-2. **Parse** — file is parsed page-by-page using `PyPDF` / `TextLoader`.
-3. **Chunk** — text is split into 500-character chunks with 150-char overlap using `RecursiveCharacterTextSplitter`.
-4. **Type Detection** — each chunk is classified (content / reference / table / header / noise) to aid future filtering.
-5. **Embed** — chunks are converted to 768-dimensional vectors using `BAAI/bge-base-en-v1.5` (runs locally, no API cost).
-6. **Store** — vectors + metadata (including `user_id` and `file_name`) are stored in ChromaDB.
-7. **Record** — file metadata is saved to Supabase Postgres for display in the UI.
+### Demo limits
 
-### Query Pipeline (Multi-Agent)
-1. **Retrieval Agent** — performs a semantic search filtered by the authenticated user's ID. Returns top-k chunks with relevance scores.
-2. **Reasoning Agent** — sends the chunks + user question to the chosen LLM. Generates a cited answer using `[Source N]` notation.
-3. **Critique Agent** — validates the answer: Is it grounded in the context? Did the LLM refuse when the context actually had the answer? If not grounded, rewrites the query and loops back to Retrieval (max 2 retries).
-4. **Summary Agent** — polishes the final answer for clarity and structure while preserving all citations.
+- 5 MiB per upload, 80 PDF pages, and up to 100 passages per document. PDFs need an extractable text layer.
+- 20 indexed documents per user and 200 across the demo. Uploads store text and citation metadata. Keep your original files separately.
+- Daily limits default to 30 queries and five indexing attempts per user, and 150 queries and 20 indexing attempts globally. Tune the four quota variables to match the provider limits for your account.
+- Backend credentials stay server-side. Reads use the signed-in user's access token and Supabase row-level security. Service credentials are used for quota reservations and scoped writes.
 
-### Runtime Controls
-- **LLM Sensitivity** — maps to model temperature for stricter or more creative phrasing.
-- **Retrieval Depth** — controls top-k chunks used in each query.
-- **Activity Tracking** — records recent query status, model, scope, and execution settings in the Activity panel.
+### Upgrading an existing instance
 
----
+Back up the original source files and Chroma data before switching deployments. The migration creates new tables and leaves the old `files` table in place. Re-upload documents from known-owner originals to populate the new index. Re-upload text-only documents after enabling Gemini to add vectors.
 
-## Security
+Existing pgvector indexes work with migration 002. To compare newer models, select Gemini 3.5 Flash-Lite in the UI or set `DEFAULT_MODEL_ID=gemini/gemini-3.5-flash-lite`. To evaluate Gemini Embedding 2, set `EMBEDDING_MODEL=gemini-embedding-2` and re-upload the test documents. The API uses lexical search for documents with vectors from a different model. [Gemini embeddings](https://ai.google.dev/gemini-api/docs/embeddings) · [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing)
 
-- **JWT Authentication** — every protected API endpoint validates the Bearer token against Supabase Auth using `supabase.auth.get_user()`.
-- **Row Level Security (RLS)** — Supabase Postgres enforces that users can only `SELECT`, `INSERT`, `UPDATE`, and `DELETE` their own rows in the `files` table.
-- **ChromaDB Isolation** — all vector similarity searches are filtered by `user_id` using ChromaDB's `$and`/`$eq` metadata filter operators.
-- **Environment Variables** — all secrets are loaded from `.env` files which are gitignored. No keys are ever committed to the repository.
-- **Service Role vs Anon Key** — the backend uses the Supabase `service_role` key for admin DB access, while the frontend uses the public `anon` key for client-side auth.
+## Verification
 
----
+```bash
+python -m unittest discover -s tests -v
+cd frontend
+npm run build
+```
 
-## API Reference
+The [architecture plan](ARCHITECTURE.md) includes the staging load and retrieval-quality checks.
 
-All endpoints are documented interactively at `http://localhost:8000/docs`.
-
-| Method | Endpoint | Auth | Description |
-|---|---|---|---|
-| `POST` | `/api/upload` | Required | Upload and ingest a document (up to 50MB) |
-| `DELETE` | `/api/files/{file_name}` | Required | Deep-delete document (Disk, Postgres, and ChromaDB) |
-| `POST` | `/api/agent-chat` | Required | Multi-agent pipeline query (supports `k`, `model`, `file_name`, `temperature`) |
-| `POST` | `/api/chat` | Required | Direct single-LLM RAG query (supports `k`, `model`, `temperature`) |
-| `GET` | `/api/files` | Required | List user's documents (Auto-prunes broken links) |
-| `GET` | `/api/models` | Public | List available LLM models |
-
----
-
-## Contributing
-
-Contributions are welcome! Please follow these steps:
-
-1. Fork the repository
-2. Create a feature branch: `git checkout -b feat/your-feature-name`
-3. Commit your changes: `git commit -m 'feat: add your feature'`
-4. Push to the branch: `git push origin feat/your-feature-name`
-5. Open a Pull Request
-
----
-
-## License
-
-This project does not currently include an open-source license.
-
----
-
-<div align="center">
-
-Built by [Akshat Pal](https://github.com/AkshatPal2007)
-
-</div>
+Built by [Akshat Pal](https://github.com/AkshatPal2007).

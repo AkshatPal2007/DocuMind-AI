@@ -48,8 +48,8 @@ export default function Settings() {
         <section className="bg-surface-raised border border-border p-5 mb-5">
           <div className="flex items-start justify-between gap-4 mb-4">
             <div>
-              <h2 className="text-[16px] font-semibold text-text-primary">LLM Sensitivity</h2>
-              <p className="text-[13px] text-text-secondary mt-1">Controls response creativity (mapped to model temperature).</p>
+              <h2 className="text-[16px] font-semibold text-text-primary">Evidence Selection</h2>
+              <p className="text-[13px] text-text-secondary mt-1">Adjusts how much the model can vary its choice of passages.</p>
             </div>
             <span className="text-[11px] font-bold tracking-[0.05em] uppercase border border-border bg-base text-text-secondary px-2 py-1">
               {profile.label}
@@ -73,7 +73,7 @@ export default function Settings() {
           <div className="mt-2 flex justify-between text-[12px] text-text-secondary">
             <span>Strict (0%)</span>
             <span className="text-text-primary">Current: {toPercent(draft.llmSensitivity)}</span>
-            <span>Creative (100%)</span>
+            <span>Varied (100%)</span>
           </div>
 
           <p className="mt-3 text-[12px] text-text-muted">{profile.description}</p>

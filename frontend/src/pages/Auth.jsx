@@ -13,12 +13,6 @@ export default function Auth({ embedded = false, initialMode = 'login', onSucces
   const navigate = useNavigate();
 
   useEffect(() => {
-    setIsLogin(initialMode !== 'signup');
-    setError(null);
-    setSuccessMsg(null);
-  }, [initialMode]);
-
-  useEffect(() => {
     if (embedded) return;
 
     let active = true;

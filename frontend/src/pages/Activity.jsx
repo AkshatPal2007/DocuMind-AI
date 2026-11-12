@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useAuth } from '../contexts/useAuth';
 import { clearActivityLog, getActivityLog } from '../lib/activityLog';
 
 function formatTime(iso) {
@@ -8,12 +9,13 @@ function formatTime(iso) {
 }
 
 export default function Activity() {
-  const [events, setEvents] = useState(() => getActivityLog());
+  const { user } = useAuth();
+  const [events, setEvents] = useState(() => getActivityLog(user.id));
 
-  const refresh = () => setEvents(getActivityLog());
+  const refresh = () => setEvents(getActivityLog(user.id));
 
   const clearAll = () => {
-    clearActivityLog();
+    clearActivityLog(user.id);
     setEvents([]);
   };
 
@@ -67,8 +69,8 @@ export default function Activity() {
                   <div className="border border-border bg-base px-2 py-1 text-text-secondary">Top-K: <span className="text-text-primary">{event.retrievalK ?? '--'}</span></div>
                 </div>
 
-                {event.status === 'success' && (
-                  <p className="text-[12px] text-green mt-3">Attempts: {event.attempts ?? 1}</p>
+                {typeof event.modelCalls === 'number' && (
+                  <p className="text-[12px] text-green mt-3">Model API calls: {event.modelCalls}</p>
                 )}
 
                 {event.status === 'error' && event.error && (

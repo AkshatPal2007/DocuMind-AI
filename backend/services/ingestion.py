@@ -1,86 +1,83 @@
-# backend/services/ingestion.py
-from langchain_community.document_loaders import PyPDFLoader, TextLoader, CSVLoader
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_community.vectorstores import Chroma
-from langchain_huggingface import HuggingFaceEmbeddings
-from backend.utils.pdf_parser import parse_file
-from backend.utils.chunking import chunk_documents
-from backend.services.vector_db_service import vector_db
+import asyncio
+import hashlib
+import json
 import os
+import subprocess
+import sys
+from pathlib import Path
+from time import perf_counter
 
-CHROMA_DIR = "data/chroma_db"
+from fastapi import HTTPException, UploadFile
 
-from backend.services.db_service import db_service
+from backend.core.config import settings
+from backend.core.limits import MAX_UPLOAD_BYTES
+from backend.core.logger import get_logger
+from backend.services.db_service import vector_text
+from backend.services.llm_provider import ProviderError
 
-def load_document(file_path: str):
-    ext = os.path.splitext(file_path)[1].lower()
-    if ext == ".pdf":
-        return PyPDFLoader(file_path).load()
-    elif ext == ".txt":
-        return TextLoader(file_path).load()
-    elif ext == ".csv":
-        return CSVLoader(file_path).load()
-    else:
-        raise ValueError("Unsupported file type")
+logger = get_logger(__name__)
+ALLOWED_TYPES = {".pdf", ".txt", ".docx", ".csv"}
 
-def ingest_document(file_path: str, user_id: str) -> dict:
-    docs = parse_file(file_path)
-    chunks = chunk_documents(docs)
 
-    if not chunks:
-        raise ValueError("No text extracted.")
-
-    file_name = os.path.basename(file_path)
-
-    # Add user_id to all chunks metadata
-    for chunk in chunks:
-        chunk.metadata["user_id"] = user_id
-        chunk.metadata["file_name"] = file_name
-
-    # If it's a small document, we take the first few pages.
-    # If it's a large document (like a book), the first pages are just the index/copyright, 
-    # so we sample the beginning, middle, and end to give the retriever a better global concept.
-    if len(docs) <= 5:
-        summary_text = " ".join([d.page_content for d in docs[:2]])
-    else:
-        mid = len(docs) // 2
-        summary_text = (
-            f"--- BEGINNING ---\n{docs[0].page_content[:800]}\n\n"
-            f"--- MIDDLE ---\n{docs[mid].page_content[:800]}\n\n"
-            f"--- END ---\n{docs[-1].page_content[:800]}"
-        )
-    
-    from langchain_core.documents import Document
-    summary_chunk = Document(
-        page_content=(
-            f"DOCUMENT OVERVIEW/SUMMARY — {file_name}\n"
-            f"The following is a representative sample of the document to provide context on its overall topics:\n\n"
-            f"{summary_text}"
-        ),
-        metadata={
-            "source": file_path,
-            "file_name": file_name,
-            "page": 0,
-            "chunk_type": "summary",
-            "user_id": user_id
-        }
-    )
-    chunks = [summary_chunk] + chunks
-
-    vector_db.add_documents(chunks)
-
-    if hasattr(vector_db.db, 'persist'):
-        vector_db.db.persist()
-        
-    # Log to Postgres
-    try:
-        db_service.add_file(user_id, file_name, file_path, len(docs), len(chunks))
-    except Exception as e:
-        print(f"Warning: Failed to add file record to Postgres: {e}")
-
-    return {
-        "file": file_path,
-        "pages": len(docs),
-        "chunks": len(chunks),
-        "total_indexed": vector_db.get_collection_count()
+def run_parser(data, extension):
+    environment = {
+        name: os.environ[name]
+        for name in ("SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR")
+        if name in os.environ
     }
+    try:
+        process = subprocess.run(
+            [sys.executable, "-m", "backend.utils.pdf_parser", extension],
+            input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=18, check=True, env=environment,
+        )
+        return json.loads(process.stdout)
+    except (subprocess.SubprocessError, ValueError):
+        raise HTTPException(422, "The file could not be parsed within the demo limits.") from None
+
+
+async def ingest_document(store, provider, session, file: UploadFile):
+    filename = file.filename or ""
+    extension = Path(filename).suffix.lower()
+    if (
+        not 1 <= len(filename) <= 255
+        or "/" in filename or "\\" in filename or any(ord(char) < 32 for char in filename)
+        or extension not in ALLOWED_TYPES
+    ):
+        raise HTTPException(400, "Upload a PDF, TXT, CSV, or DOCX with a valid filename.")
+
+    content = await file.read(MAX_UPLOAD_BYTES + 1)
+    await file.close()
+    if not content:
+        raise HTTPException(422, "The file is empty.")
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "Upload a file smaller than 5 MiB.")
+    content_hash = hashlib.sha256(content).hexdigest()
+    model = settings.EMBEDDING_MODEL if settings.GEMINI_API_KEY else None
+    existing = await store.find_file(session.token, filename)
+    if existing and existing["content_hash"] == content_hash and existing["embedding_model"] == model:
+        return {"message": "Already indexed", "id": existing["id"], "chunks": existing["chunks"]}
+
+    await store.take_upload_budget(session.user_id)
+    started = perf_counter()
+    parsed = await asyncio.to_thread(run_parser, content, extension)
+    if "error" in parsed:
+        raise HTTPException(422, parsed["error"])
+
+    chunks = parsed["chunks"]
+    if model:
+        try:
+            vectors = await provider.embed_document([chunk["content"] for chunk in chunks], filename)
+        except ProviderError:
+            raise HTTPException(503, "Embeddings are temporarily unavailable. Retry the upload later.") from None
+        for chunk, vector in zip(chunks, vectors, strict=True):
+            chunk["embedding"] = vector_text(vector)
+
+    document_id = await store.put_document(
+        p_user_id=session.user_id, p_file_name=filename, p_hash=content_hash,
+        p_size=len(content), p_pages=parsed["pages"], p_model=model, p_chunks=chunks,
+    )
+    logger.info("Document indexed", extra={
+        "chunks": len(chunks), "bytes": len(content), "duration_ms": round((perf_counter() - started) * 1000, 1),
+    })
+    return {"message": "Uploaded & indexed", "id": document_id, "chunks": len(chunks)}

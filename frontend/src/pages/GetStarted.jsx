@@ -17,6 +17,11 @@ export default function GetStarted() {
       return;
     }
 
+    if (file.size > 5 * 1024 * 1024) {
+      setStatus({ msg: 'Choose a file up to 5 MiB.', type: 'error' });
+      return;
+    }
+
     setUploading(true);
     setStatus({ msg: `Uploading ${file.name}...`, type: 'loading' });
 
@@ -33,8 +38,8 @@ export default function GetStarted() {
 
   const onDrop = useCallback((e) => {
     e.preventDefault();
-    if (e.dataTransfer.files.length) handleFile(e.dataTransfer.files[0]);
-  }, [handleFile]);
+    if (!uploading && e.dataTransfer.files.length) handleFile(e.dataTransfer.files[0]);
+  }, [handleFile, uploading]);
 
   const onDragOver = (e) => e.preventDefault();
 
@@ -55,7 +60,8 @@ export default function GetStarted() {
 
         <h1 className="text-[24px] font-semibold tracking-[-0.02em] text-text-primary mb-2 text-center">DocuMind AI</h1>
         <p className="text-[16px] text-text-secondary text-center mb-10 max-w-md">
-          Upload a document to begin. The intelligence engine is standing by for interrogation and synthesis.
+          Upload a document up to 5 MiB. PDFs need a text layer and can contain up to 80 pages.
+          Use public or synthetic files in the demo. Model features send extracted text to the configured provider.
         </p>
 
         {/* Status Bar */}
@@ -77,7 +83,7 @@ export default function GetStarted() {
             <p className="text-[14px] text-green mb-6">{result.chunks} chunks indexed successfully</p>
             <div className="flex gap-4">
               <button
-                onClick={() => navigate('/chat')}
+                onClick={() => navigate('/dashboard/chat')}
                 className="bg-accent text-white text-[11px] font-bold tracking-[0.05em] uppercase px-6 py-2.5 hover:opacity-90 transition-opacity flex items-center gap-2 cursor-pointer"
               >
                 <span className="material-symbols-outlined text-[16px]">query_stats</span>
@@ -138,13 +144,6 @@ export default function GetStarted() {
         )}
       </div>
 
-      {/* Bottom encrypted badge */}
-      <div className="absolute bottom-8 text-center w-full">
-        <p className="text-[11px] font-bold tracking-[0.05em] text-text-dim uppercase flex items-center justify-center gap-2">
-          <span className="material-symbols-outlined text-[14px]">lock</span>
-          End-to-end encrypted storage
-        </p>
-      </div>
     </main>
   );
 }

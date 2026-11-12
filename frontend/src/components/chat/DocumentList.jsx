@@ -18,26 +18,23 @@ function formatSize(bytes) {
 export default function DocumentList({ selectedDoc, onSelectDoc }) {
   const [docs, setDocs] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [revision, setRevision] = useState(0);
 
-  async function loadDocs() {
-    try {
-      const files = await api.getFiles();
-      setDocs(files);
-    } catch (e) {
-      console.error("Failed to load documents", e);
-    } finally {
-      setLoading(false);
-    }
+  function refresh() {
+    setLoading(true);
+    setError(null);
+    setRevision(value => value + 1);
   }
 
   useEffect(() => {
-    loadDocs();
-    
-    // Set up an interval to refresh docs every few seconds if needed
-    // or just rely on a refresh trigger. For now, fetch once on mount.
-    const interval = setInterval(loadDocs, 10000);
-    return () => clearInterval(interval);
-  }, []);
+    let active = true;
+    api.getFiles()
+      .then(files => { if (active) setDocs(files); })
+      .catch(error => { if (active) setError(error.message); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [revision]);
 
   const handleDelete = async (e, fileName) => {
     e.stopPropagation();
@@ -49,16 +46,15 @@ export default function DocumentList({ selectedDoc, onSelectDoc }) {
       if (selectedDoc === fileName) {
         onSelectDoc?.(null);
       }
-      await loadDocs();
+      refresh();
     } catch (err) {
       alert("Failed to delete file: " + err.message);
-    } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="w-72 border-r border-border bg-surface-raised flex flex-col h-full shrink-0">
+    <div className="w-full max-h-48 sm:max-h-none sm:w-60 sm:h-full border-b sm:border-r border-border bg-surface-raised flex flex-col shrink-0">
       {/* Header */}
       <div className="px-4 py-3 border-b border-border flex justify-between items-center">
         <span className="text-[11px] font-bold tracking-[0.05em] text-text-secondary uppercase">Indexed Sources</span>
@@ -71,6 +67,11 @@ export default function DocumentList({ selectedDoc, onSelectDoc }) {
            <div className="flex justify-center items-center h-20 text-text-secondary">
              <span className="material-symbols-outlined animate-spin">refresh</span>
            </div>
+        ) : error ? (
+          <div role="alert" className="p-3 text-[13px] text-text-secondary">
+            <p>{error}</p>
+            <button type="button" onClick={refresh} className="mt-2 text-accent cursor-pointer">Retry</button>
+          </div>
         ) : docs.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-text-muted text-[13px] p-4 text-center">
             <span className="material-symbols-outlined text-[32px] mb-2 text-border-subtle">folder_off</span>
@@ -103,7 +104,6 @@ export default function DocumentList({ selectedDoc, onSelectDoc }) {
                     </h4>
                     <div className="flex gap-2 mt-1">
                       {doc.size && <span className="text-[10px] text-text-secondary font-bold border border-border-subtle px-1 rounded">{formatSize(doc.size)}</span>}
-                      <span className="text-[10px] text-green font-bold border border-green px-1 rounded bg-green-dim">Verified</span>
                     </div>
                   </div>
                 </div>

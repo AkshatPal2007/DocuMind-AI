@@ -1,19 +1,32 @@
-# backend/schemas/request.py
-from pydantic import BaseModel, Field
-from typing import Optional
-
-
-class ChatRequest(BaseModel):
-    """Request body for the /api/chat endpoint."""
-    question: str = Field(..., min_length=1, description="The user's question")
-    k: int = Field(default=4, ge=1, le=20, description="Number of chunks to retrieve")
-    model: Optional[str] = Field(default=None, description="Model ID (e.g. 'nvidia/meta/llama-3.3-70b-instruct')")
-    temperature: Optional[float] = Field(default=None, ge=0.0, le=1.0, description="LLM sampling temperature")
-    file_name: Optional[str] = Field(default=None, description="Scope search to a specific document")
-    session_id: str = Field(default="default", description="Session identifier for future multi-turn support")
+from pydantic import BaseModel, Field, field_validator
 
 
 class QueryRequest(BaseModel):
-    """Request body for the /api/query (retrieval-only) endpoint."""
-    query: str = Field(..., min_length=1, description="Search query")
-    k: int = Field(default=4, ge=1, le=20, description="Number of results to return")
+    query: str = Field(min_length=1, max_length=2000)
+    k: int = Field(default=6, ge=1, le=20)
+    file_name: str | None = Field(default=None, max_length=255)
+
+    @field_validator("query")
+    @classmethod
+    def validate_query(cls, value):
+        return clean_question(value)
+
+
+class ChatRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+    k: int = Field(default=6, ge=1, le=20)
+    model: str | None = Field(default=None, max_length=120)
+    temperature: float | None = Field(default=None, ge=0.0, le=1.0)
+    file_name: str | None = Field(default=None, max_length=255)
+
+    @field_validator("question")
+    @classmethod
+    def validate_question(cls, value):
+        return clean_question(value)
+
+
+def clean_question(value):
+    value = value.strip()
+    if not value or "\x00" in value:
+        raise ValueError("Enter a valid question.")
+    return value
