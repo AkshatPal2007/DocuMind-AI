@@ -36,7 +36,7 @@ def run_parser(data, extension):
         raise HTTPException(422, "The file could not be parsed within the demo limits.") from None
 
 
-async def ingest_document(store, provider, session, file: UploadFile):
+async def ingest_document(store, provider, session, file: UploadFile, semantic=False):
     filename = file.filename or ""
     extension = Path(filename).suffix.lower()
     if (
@@ -53,9 +53,10 @@ async def ingest_document(store, provider, session, file: UploadFile):
     if len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(413, "Upload a file smaller than 5 MiB.")
     content_hash = hashlib.sha256(content).hexdigest()
-    model = settings.EMBEDDING_MODEL if settings.GEMINI_API_KEY else None
+    model = settings.EMBEDDING_MODEL if semantic and settings.GEMINI_API_KEY else None
     existing = await store.find_file(session.token, filename)
-    if existing and existing["content_hash"] == content_hash and existing["embedding_model"] == model:
+    if (existing and existing["content_hash"] == content_hash and existing["index_version"] == 2
+            and (model is None or existing["embedding_model"] == model)):
         return {"message": "Already indexed", "id": existing["id"], "chunks": existing["chunks"]}
 
     await store.take_upload_budget(session.user_id)
@@ -65,19 +66,26 @@ async def ingest_document(store, provider, session, file: UploadFile):
         raise HTTPException(422, parsed["error"])
 
     chunks = parsed["chunks"]
+    document_id = await store.put_document(
+        p_user_id=session.user_id, p_file_name=filename, p_hash=content_hash,
+        p_size=len(content), p_pages=parsed["pages"], p_model=None, p_chunks=chunks,
+    )
+    provider = provider.for_user(store, session.user_id)
+    message = "Indexed for keyword search"
     if model:
         try:
             vectors = await provider.embed_document([chunk["content"] for chunk in chunks], filename)
+            attached = await store.attach_embeddings(
+                p_user_id=session.user_id, p_document_id=document_id, p_hash=content_hash,
+                p_model=model, p_vectors=[vector_text(vector) for vector in vectors],
+            )
+            if not attached:
+                raise HTTPException(409, "The document changed during indexing. Check the current version.")
+            message = "Indexed for keyword and semantic search"
         except ProviderError:
-            raise HTTPException(503, "Embeddings are temporarily unavailable. Retry the upload later.") from None
-        for chunk, vector in zip(chunks, vectors, strict=True):
-            chunk["embedding"] = vector_text(vector)
-
-    document_id = await store.put_document(
-        p_user_id=session.user_id, p_file_name=filename, p_hash=content_hash,
-        p_size=len(content), p_pages=parsed["pages"], p_model=model, p_chunks=chunks,
-    )
+            message = "Indexed for keyword search. Semantic indexing is unavailable."
     logger.info("Document indexed", extra={
         "chunks": len(chunks), "bytes": len(content), "duration_ms": round((perf_counter() - started) * 1000, 1),
     })
-    return {"message": "Uploaded & indexed", "id": document_id, "chunks": len(chunks)}
+    return {"message": message, "id": document_id, "chunks": len(chunks),
+            "embedding_calls": provider.calls["embedding"], "reserved_micro_usd": provider.reserved}

@@ -11,6 +11,63 @@ SENTENCE_BREAK = re.compile(r"\n(?:[ \t]*\n)+|(?<=[.!?])\s+(?=[A-Z0-9])")
 ABBREVIATION = re.compile(r"(?:\b(?:Dr|Mr|Mrs|Ms|Prof|St|No|Fig|vs)|\b[a-zA-Z])\.$")
 MAX_EXCERPTS = 4
 MAX_UNITS_PER_PASSAGE = 12
+CONTINUATION = re.compile(r"\b(?:except|when|unless|if|including|and|or|of|for|the|to|with|that|because)$", re.I)
+
+
+def evidence_windows(rows, limit=12_000):
+    """Keep ranked centers first. Spend spare context on their adjacent chunks."""
+    pieces = {}
+    for row in rows:
+        for part in row["pieces"]:
+            key = row["source"], part["position"]
+            priority = (part["position"] != row["center_pos"], row["seed_rank"])
+            if key not in pieces or priority < pieces[key][0]:
+                pieces[key] = priority, row["score"], part
+
+    selected = []
+    for (name, pos), (priority, score, part) in sorted(pieces.items(), key=lambda item: item[1][0]):
+        size = len(part["content"]) + 1
+        if size <= limit:
+            selected.append((name, pos, priority, score, part))
+            limit -= size
+
+    groups = []
+    previous = None
+    for name, pos, priority, score, part in sorted(selected):
+        text, page = part["content"], part["page"]
+        offset = part["offset"]
+        adjacent = previous and previous[0] == name and previous[1] + 1 == pos
+        splice = None
+        sep = ""
+        if adjacent:
+            prior = previous[2]
+            if page == prior["page"] and offset is not None and prior["offset"] is not None:
+                overlap = prior["offset"] + len(prior["content"]) - offset
+                if 0 <= overlap <= len(text) and prior["content"].endswith(text[:overlap]):
+                    splice = overlap
+            elif (page is not None and prior["page"] == page - 1
+                  and CONTINUATION.search(prior["content"].rstrip())
+                  and re.match(r"[a-z]", text)
+                  and not re.search(r"\|| {2,}", text.splitlines()[0])
+                  and not re.search(r"\|| {2,}", prior["content"].splitlines()[-1])):
+                splice, sep = 0, " "
+        if splice is None:
+            source = SourceChunk(content=text, source=name, score=score, page=page, page_end=page)
+            if page is not None:
+                source.page_spans.append((0, len(text), page))
+            groups.append([priority, source])
+        else:
+            group = groups[-1]
+            group[0] = min(group[0], priority)
+            source = group[1]
+            start = len(source.content) + len(sep)
+            source.content += sep + text[splice:]
+            source.score = max(source.score, score)
+            source.page_end = page
+            if page is not None and len(source.content) > start:
+                source.page_spans.append((start, len(source.content), page))
+        previous = name, pos, part
+    return [source for _, source in sorted(groups, key=lambda group: group[0])]
 
 
 def identifiers(text, *, in_question=False):
@@ -88,6 +145,11 @@ def selected_excerpts(raw, passages):
         passage = passages[source_id - 1]
         if not 1 <= start <= end <= len(passage.parts):
             return None
-        excerpts.append(passage.source.model_copy(update={"content": passage.excerpt(start, end)}))
+        first, last = passage.parts[start - 1][0], passage.parts[end - 1][1]
+        pages = [page for a, b, page in passage.source.page_spans if a < last and b > first]
+        excerpt = passage.source.model_copy(update={"content": passage.excerpt(start, end)})
+        if pages:
+            excerpt.page, excerpt.page_end = pages[0], pages[-1]
+        excerpts.append(excerpt)
         used.add(source_id)
     return excerpts

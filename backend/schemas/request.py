@@ -3,6 +3,7 @@ from pydantic import BaseModel, Field, field_validator
 
 class QueryRequest(BaseModel):
     query: str = Field(min_length=1, max_length=2000)
+    deep: bool = False
     k: int = Field(default=6, ge=1, le=20)
     file_name: str | None = Field(default=None, max_length=255)
 
@@ -14,6 +15,7 @@ class QueryRequest(BaseModel):
 
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
+    deep: bool = False
     k: int = Field(default=6, ge=1, le=20)
     model: str | None = Field(default=None, max_length=120)
     temperature: float | None = Field(default=None, ge=0.0, le=1.0)

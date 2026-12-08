@@ -49,7 +49,7 @@ class DocumentStore:
     async def find_file(self, token, file_name):
         rows = await self.request(
             "GET", "rag_documents", token=token, params={
-                "select": "id,content_hash,embedding_model,chunks",
+                "select": "id,content_hash,embedding_model,index_version,chunks",
                 "file_name": f"eq.{file_name}", "limit": 1,
             },
         )
@@ -63,7 +63,7 @@ class DocumentStore:
 
     async def search(self, token, query, k, file_name, embedding, embedding_model, anchors):
         return await self.request(
-            "POST", "rpc/rag_search_evidence", token=token, json={
+            "POST", "rpc/rag_search_windows", token=token, json={
                 "p_query": query,
                 "p_embedding": vector_text(embedding),
                 "p_embedding_model": embedding_model,
@@ -75,6 +75,18 @@ class DocumentStore:
 
     async def put_document(self, **document):
         return await self.request("POST", "rpc/rag_put_document", json=document)
+
+    async def attach_embeddings(self, **document):
+        return await self.request("POST", "rpc/rag_attach_embeddings", json=document)
+
+    async def reserve_spend(self, user_id, amount):
+        if not 0 < amount <= min(settings.SPEND_USER_MICRO_USD, settings.SPEND_GLOBAL_MICRO_USD, 2_147_483_647):
+            return False
+        return await self.request("POST", "rpc/rag_reserve_spend", json={
+            "p_user_id": user_id, "p_amount": amount,
+            "p_user_limit": min(settings.SPEND_USER_MICRO_USD, 2_147_483_647),
+            "p_global_limit": min(settings.SPEND_GLOBAL_MICRO_USD, 2_147_483_647),
+        }) is True
 
     async def prepare_query(self, user_id, file_name, embedding_model):
         scope = await self.request("POST", "rpc/rag_prepare_query", json={

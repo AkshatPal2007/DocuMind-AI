@@ -31,6 +31,8 @@ class RagApiTest(unittest.TestCase):
             EMBEDDING_MODEL="gemini-embedding-001",
             GROQ_API_KEY="",
             NVIDIA_API_KEY="",
+            SPEND_USER_MICRO_USD=100_000, SPEND_GLOBAL_MICRO_USD=500_000,
+            MAX_INPUT_USD_PER_MTOK=2, MAX_OUTPUT_USD_PER_MTOK=10,
         ))
         self.api = self.enterContext(TestClient(app))
         self.outbound = httpx.AsyncClient(transport=httpx.MockTransport(self.handle_outbound))
@@ -43,7 +45,9 @@ class RagApiTest(unittest.TestCase):
         self.sources = [SOURCE]
         self.selection = FIRST_UNIT
         self.existing = None
+        self.spend = True
         self.budget = True
+        self.generation_failure = False
         self.embedding_failure = False
         self.has_documents = True
         self.has_embeddings = True
@@ -56,6 +60,12 @@ class RagApiTest(unittest.TestCase):
             self.assertEqual(request.headers["apikey"], "public-key")
             self.assertEqual(request.headers["Authorization"], self.headers["Authorization"])
             return httpx.Response(200, json={"id": USER_ID})
+        if operation == "rag_reserve_spend":
+            self.assertGreater(data["p_amount"], 0)
+            return httpx.Response(200, json=self.spend)
+        if operation == "rag_attach_embeddings":
+            self.existing["embedding_model"] = data["p_model"]
+            return httpx.Response(200, json=True)
         if operation == "rag_take_budget":
             self.assertEqual(data["p_user_id"], USER_ID)
             self.assertEqual(request.headers["apikey"], "sb_secret_test")
@@ -71,11 +81,16 @@ class RagApiTest(unittest.TestCase):
                 return httpx.Response(429, json={"error": "quota"})
             vectors = [{"values": [0.25] * EMBEDDING_DIMENSIONS} for _ in data["requests"]]
             return httpx.Response(200, json={"embeddings": vectors})
-        if operation == "rag_search_evidence":
+        if operation == "rag_search_windows":
             self.assertEqual(request.headers["Authorization"], self.headers["Authorization"])
-            return httpx.Response(200, json=self.sources)
+            return httpx.Response(200, json=[{
+                "seed_rank": i + 1, "center_pos": i * 4, "source": row["source"], "score": row["score"],
+                "pieces": [{"page": row["page"], "position": i * 4, "offset": None, "content": row["content"]}],
+            } for i, row in enumerate(self.sources)])
         if operation.endswith(":generateContent"):
-            return httpx.Response(200, json={"candidates": [
+            if self.generation_failure:
+                return httpx.Response(503)
+            return httpx.Response(200, json={"usageMetadata": {"promptTokenCount": 58, "candidatesTokenCount": 9}, "candidates": [
                 {"finishReason": "STOP", "content": {"parts": [{"text": self.selection}]}}
             ]})
         if operation == "completions":
@@ -88,7 +103,7 @@ class RagApiTest(unittest.TestCase):
         if operation == "rag_put_document":
             self.assertEqual(data["p_user_id"], USER_ID)
             self.existing = {
-                "id": DOCUMENT_ID,
+                "id": DOCUMENT_ID, "index_version": 2,
                 "content_hash": data["p_hash"],
                 "embedding_model": data["p_model"],
                 "chunks": len(data["p_chunks"]),
@@ -97,18 +112,55 @@ class RagApiTest(unittest.TestCase):
         self.fail(f"Unexpected outbound operation {operation}")
 
     def chat(self, path="/api/agent-chat", **body):
-        return self.api.post(path, headers=self.headers, json={"question": "What is the warranty?", **body})
+        return self.api.post(path, headers=self.headers, json={"question": "What is the warranty?", "deep": True, **body})
+
+    def test_default_chat_skips_paid_work_with_keys_and_vectors(self):
+        result = self.api.post("/api/chat", headers=self.headers, json={"question": "ZX-200 warranty?"}).json()
+        self.assertEqual(result["metadata"]["status"], "retrieval_only")
+        self.assertEqual(result["metadata"]["reserved_micro_usd"], 0)
+        self.assertEqual([op for op, _ in self.calls], ["user", "rag_prepare_query", "rag_search_windows"])
+
+    def test_denied_spend_returns_sources_on_query_and_upload(self):
+        self.spend = False
+        result = self.chat().json()["metadata"]
+        self.assertEqual((result["status"], result["fallback"]), ("retrieval_only", "spend_limit"))
+        self.assertEqual(result["embedding_calls"] + result["generation_calls"], 0)
+        upload = self.api.post("/api/upload?semantic=true", headers=self.headers,
+                               files={"file": ("manual.txt", b"Existing evidence")}).json()
+        self.assertEqual(upload["embedding_calls"], 0)
+        self.assertEqual(self.existing["embedding_model"], None)
+        self.assertFalse(any(op.endswith((":generateContent", ":batchEmbedContents")) for op, _ in self.calls))
+
+    def test_generation_outage_preserves_unverified_passages(self):
+        self.generation_failure = True
+        meta = self.chat().json()["metadata"]
+        self.assertEqual(meta["fallback"], "selector_unavailable")
+        self.assertEqual(meta["status"], "retrieval_only")
+        self.assertFalse(meta["grounded"])
+        self.assertGreater(meta["reserved_micro_usd"], 0)
+        self.assertEqual(meta["generation_calls"], 1)
+
+    def test_later_semantic_enrichment_and_duplicate_reuse(self):
+        file = {"file": ("guide.txt", b"The guide is complete.")}
+        self.api.post("/api/upload", headers=self.headers, files=file).raise_for_status()
+        upload = self.api.post("/api/upload?semantic=true", headers=self.headers, files=file)
+        self.assertEqual(upload.json()["embedding_calls"], 1)
+        self.assertEqual(self.api.post("/api/upload", headers=self.headers, files=file).json()["message"], "Already indexed")
+        self.assertEqual(self.api.post("/api/upload?semantic=true", headers=self.headers, files=file).json()["message"], "Already indexed")
+        self.assertEqual(sum(op == "rag_attach_embeddings" for op, _ in self.calls), 1)
 
     def test_hybrid_answer_uses_stored_text_and_caches_query_embedding(self):
         first = self.chat(file_name="manual.pdf").json()
         second = self.chat(path="/api/chat", file_name="manual.pdf").json()
-        self.assertEqual(first["sources"], [SOURCE])
+        self.assertEqual(first["sources"], [{**SOURCE, "page_end": 3}])
         self.assertIn(f'{SOURCE["content"]} [Source 1]', first["answer"])
         self.assertEqual(first["metadata"]["status"], "verified_excerpts")
         self.assertEqual(first["metadata"]["generation_calls"], 1)
+        self.assertEqual(first["metadata"]["input_tokens"], 58)
+        self.assertEqual(first["metadata"]["output_tokens"], 9)
         self.assertEqual(first["metadata"]["embedding_calls"], 1)
         self.assertEqual(second["metadata"]["embedding_calls"], 0)
-        self.assertEqual([data["p_file_name"] for op, data in self.calls if op == "rag_search_evidence"],
+        self.assertEqual([data["p_file_name"] for op, data in self.calls if op == "rag_search_windows"],
                          ["manual.pdf", "manual.pdf"])
 
     def test_invalid_selection_never_reaches_answer(self):
@@ -155,7 +207,7 @@ class RagApiTest(unittest.TestCase):
         result = self.chat(question="What is the zx‑201 warranty?").json()
         self.assertEqual(result["metadata"]["status"], "abstained")
         self.assertEqual(result["metadata"]["generation_calls"], 0)
-        request = next(data for operation, data in self.calls if operation == "rag_search_evidence")
+        request = next(data for operation, data in self.calls if operation == "rag_search_windows")
         self.assertEqual(request["p_anchors"], ["zx-201"])
 
     def test_selector_must_keep_identifier_in_the_cited_range(self):
@@ -183,7 +235,7 @@ class RagApiTest(unittest.TestCase):
             result = self.chat().json()
             self.assertEqual(result["metadata"]["retrieval"], "hybrid")
             response = self.api.post(
-                "/api/upload", headers=self.headers, files={"file": ("guide.txt", b"Manual text")},
+                "/api/upload?semantic=true", headers=self.headers, files={"file": ("guide.txt", b"Manual text")},
             )
             self.assertEqual(response.status_code, 200, response.text)
         batches = [data for operation, data in self.calls if operation == "gemini-embedding-2:batchEmbedContents"]
@@ -215,7 +267,7 @@ class RagApiTest(unittest.TestCase):
         result = self.chat().json()
         self.assertEqual(result["metadata"]["retrieval"], "lexical_fallback")
         self.assertEqual(result["metadata"]["embedding_calls"], 1)
-        request = next(data for operation, data in self.calls if operation == "rag_search_evidence")
+        request = next(data for operation, data in self.calls if operation == "rag_search_windows")
         self.assertIsNone(request["p_embedding"])
 
     def test_keyword_mode_runs_without_provider_calls(self):
@@ -239,7 +291,7 @@ class RagApiTest(unittest.TestCase):
         uploads = [data for op, data in self.calls if op == "rag_put_document"]
         self.assertEqual(len(uploads), 1)
         self.assertEqual(uploads[0]["p_chunks"][0]["content"], SOURCE["content"])
-        self.assertEqual(len(json.loads(uploads[0]["p_chunks"][0]["embedding"])), EMBEDDING_DIMENSIONS)
+        self.assertFalse(any(op.endswith(":batchEmbedContents") for op, _ in self.calls))
 
     def test_format_parsers_preserve_text_and_pdf_page_numbers(self):
         archive = io.BytesIO()

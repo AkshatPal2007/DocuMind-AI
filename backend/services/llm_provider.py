@@ -8,6 +8,7 @@ import httpx
 
 from backend.core.config import EMBEDDING_BATCH_SIZE, EMBEDDING_DIMENSIONS, settings
 from backend.services.evidence import MAX_EXCERPTS
+from backend.core.logger import get_logger
 
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 OPENAI_ENDPOINTS = {
@@ -99,19 +100,66 @@ class ProviderError(Exception):
     pass
 
 
+class SpendLimit(ProviderError):
+    pass
+
+
 class ModelProvider:
-    def __init__(self, client: httpx.AsyncClient):
+    def __init__(self, client: httpx.AsyncClient, *, store=None, user_id=None, cache=None):
         self.client = client
-        self.query_vectors = OrderedDict()
+        self.query_vectors = cache if cache is not None else OrderedDict()
+        self.store = store
+        self.user_id = user_id
+        self.reserved = 0
+        self.calls = {"embedding": 0, "generation": 0}
+        self.usage = {}
+
+    def for_user(self, store, user_id):
+        return ModelProvider(self.client, store=store, user_id=user_id, cache=self.query_vectors)
 
     async def post(self, url, headers, payload):
+        embedding = "requests" in payload
+        output_limit = 0 if embedding else payload.get("max_completion_tokens", payload.get("max_tokens", 256))
+        # Budget against UTF-8 bytes including JSON and framing, rounded up by the configured rates.
+        input_bound = len(json.dumps(payload, ensure_ascii=False).encode()) + 512
+        input_rate, output_rate = settings.MAX_INPUT_USD_PER_MTOK, settings.MAX_OUTPUT_USD_PER_MTOK
+        amount = input_bound * input_rate + output_limit * output_rate
+        if (input_rate <= 0 or (output_limit and output_rate <= 0) or self.store is None
+                or not await self.store.reserve_spend(self.user_id, amount)):
+            raise SpendLimit("Model spend reservation unavailable.")
+        self.reserved += amount
+        stage = "embedding" if embedding else "generation"
+        self.calls[stage] += 1
+        reported = {}
         try:
             async with asyncio.timeout(15):
                 response = await self.client.post(url, headers=headers, json=payload)
                 response.raise_for_status()
-                return response.json()
+                result = response.json()
+                if not isinstance(result, dict):
+                    raise ValueError("Invalid model response.")
+                usage = result.get("usageMetadata") or result.get("usage") or {}
+                if not isinstance(usage, dict):
+                    usage = {}
+                for field, names in {
+                    "input_tokens": ("promptTokenCount", "prompt_tokens"),
+                    "output_tokens": ("candidatesTokenCount", "completion_tokens"),
+                    "thinking_tokens": ("thoughtsTokenCount",),
+                }.items():
+                    for name in names:
+                        if type(usage.get(name)) is int:
+                            reported[field] = usage[name]
+                            self.usage[field] = self.usage.get(field, 0) + usage[name]
+                            break
+                return result
         except (httpx.HTTPError, TimeoutError, ValueError):
             raise ProviderError("Model provider request failed.") from None
+        finally:
+            get_logger(__name__).info("Provider request", extra={
+                "stage": stage, "reserved_micro_usd": amount,
+                "model": payload.get("model") or url.split("/")[-1].split(":")[0],
+                **reported,
+            })
 
     async def embed(self, texts, *, title=None):
         model_name = settings.EMBEDDING_MODEL

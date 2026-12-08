@@ -29,6 +29,7 @@ export default function AgentTelemetry({ loading, metadata }) {
           <div>
             <dt className="text-text-secondary">Evidence selection</dt>
             <dd>{OUTCOMES[metadata.status]}</dd>
+            {metadata.fallback === 'spend_limit' && <dd>Model spending limit reached or disabled</dd>}
             {metadata.generation_ms !== null && <dd>{metadata.generation_ms} ms</dd>}
           </div>
           <div>

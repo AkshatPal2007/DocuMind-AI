@@ -31,7 +31,8 @@ export function AIMessage({ text, metadata, sources }) {
                 <blockquote className="whitespace-pre-wrap break-words">{source.content}</blockquote>
                 <figcaption className="mt-2 text-[12px] text-text-secondary break-words">
                   <span className="font-semibold text-accent">Source {index + 1}</span>
-                  {' · '}{source.source}{source.page != null && ` · Page ${source.page}`}
+                  {' · '}{source.source}{source.page != null && (source.page_end > source.page
+                    ? ` · Pages ${source.page}–${source.page_end}` : ` · Page ${source.page}`)}
                 </figcaption>
               </figure>
             ))}

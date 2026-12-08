@@ -10,7 +10,7 @@ from contextlib import closing
 from xml.etree import ElementTree
 
 from backend.core.limits import MAX_CHUNKS, MAX_CHUNK_CHARS, MAX_PAGES, MAX_UPLOAD_BYTES
-from backend.utils.chunking import split_text
+from backend.utils.chunking import OVERLAP_CHARS, chunk_ranges
 
 WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 MAX_XML_BYTES = 4 * 1024 * 1024
@@ -64,7 +64,7 @@ def read_text(data, extension):
     yield None, text
 
 
-def parse(data, extension):
+def parse(data, extension, overlap=OVERLAP_CHARS):
     if extension == ".pdf":
         parts = read_pdf(data)
     elif extension == ".docx":
@@ -78,15 +78,20 @@ def parse(data, extension):
     for page, text in parts:
         pages += 1
         text = text.replace("\x00", "").replace("\r\n", "\n").replace("\r", "\n")
-        text = re.sub(r"[^\S\n]+", " ", text)
+        # Keep visible PDF column gaps. They help distinguish tables from prose.
+        if page is None:
+            text = re.sub(r"[^\S\n]+", " ", text)
+        else:
+            text = re.sub(r"[^\S\n]{2,}|\t", "  ", text)
         text = re.sub(r"\n(?: *\n){2,}", "\n\n", text)
         total_chars += len(text)
         if total_chars > MAX_TEXT_CHARS:
             raise ValueError("The document contains too much text.")
-        for content in split_text(text):
+        text = text.strip()
+        for start, end in chunk_ranges(text, overlap):
             if len(chunks) >= MAX_CHUNKS:
                 raise ValueError(f"The document exceeds the {MAX_CHUNKS}-passage limit.")
-            chunks.append({"position": len(chunks), "page": page, "content": content})
+            chunks.append({"position": len(chunks), "page": page, "page_offset": start, "content": text[start:end]})
     if not chunks:
         raise ValueError("No text could be extracted. Scanned PDFs need a text layer.")
     return {"pages": pages, "chunks": chunks}

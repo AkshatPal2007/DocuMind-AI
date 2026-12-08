@@ -6,19 +6,17 @@ DocuMind is a multi-tenant document Q&A application that returns cited excerpts 
 
 ## How it works
 
-1. The API parses PDF, TXT, DOCX, or CSV in a bounded subprocess. It chunks the extracted text and optionally sends the chunks to Gemini for batched embeddings.
-2. Supabase Postgres stores document metadata and passages in one transaction. Repeat uploads with identical content, filename, and embedding configuration reuse the current index. Deleting a document removes its passages in the same transaction.
-3. A SQL function searches the authenticated user's documents and fuses keyword and vector rankings. It prioritizes exact identifiers such as `ZX-201`, including matches in filenames, reserves candidates for each recognized identifier in a comparison, and removes identical passages from the same document page. An optional filename filter scopes both retrieval paths.
-4. One model call selects ranges of numbered evidence units from the retrieved passages. The API checks the ranges and the coverage of recognized identifiers, then copies the exact stored text. It abstains when the evidence is missing or the selection fails validation.
-
-A normal uncached hybrid answer makes one embedding call and one evidence-selection call. A cached question embedding saves the first call. Empty document scopes use zero provider calls. Scopes with only lexical data skip embedding, and an embedding outage falls back to keyword search. With no provider key, DocuMind labels the results as retrieved passages.
+1. Uploads create a keyword index immediately. PDF, TXT, DOCX and CSV parsing runs in a bounded subprocess. Chunks retain up to 120 characters of overlap and their offsets within the normalized page. Choose **Add semantic search** during upload or re-upload the same file with that option to add vectors.
+2. PostgreSQL ranks independent hits across the full authorized scope, including distant passages and comparison identifiers. In the same query it expands the three highest-ranked hits with adjacent chunks and a bounded explicit page reference. Existing indexes gain this expansion immediately.
+3. The API gives ranked hits first use of a 12,000-character context budget. It removes overlaps using exact offsets and joins clear prose continuations across consecutive PDF pages. Ambiguous boundaries and distant evidence appear as separate citations. Re-upload an old document once to add exact offsets.
+4. Standard chat returns **Retrieved passages** with zero model calls, even when provider keys are configured. **Deeper search** can make one query embedding call for a matching vector index and one evidence-selection call. A cached embedding saves the first call. The API verifies the selector's ranges and reports the pages containing each excerpt. An unavailable model or exhausted spend budget leaves keyword passages accessible.
 
 The grounding check establishes excerpt provenance. Relevance and completeness depend on retrieval and selection, and the quoted documents may contain inaccurate information.
 
 ## Run locally
 
-1. Create a Supabase project. In the SQL Editor, apply [001_hybrid_rag.sql](migrations/001_hybrid_rag.sql) followed by [002_evidence_retrieval.sql](migrations/002_evidence_retrieval.sql). If you already applied 001, run 002 on its own.
-2. Copy [.env.example](.env.example) to `.env`. Set the Supabase URL, publishable key (or legacy anon key), and secret key (or legacy service-role key). Add a Gemini API key to enable hybrid retrieval and evidence selection.
+1. Create a Supabase project. In the SQL Editor, apply [001_hybrid_rag.sql](migrations/001_hybrid_rag.sql), [002_evidence_retrieval.sql](migrations/002_evidence_retrieval.sql), and [003_evidence_windows.sql](migrations/003_evidence_windows.sql) in order. Apply only pending migrations.
+2. Copy [.env.example](.env.example) to `.env`. Set the Supabase URL, publishable key (or legacy anon key), and secret key (or legacy service-role key). Provider keys and a positive model budget are optional.
 3. Copy [frontend/.env.example](frontend/.env.example) to `frontend/.env` and set the public Supabase URL and key.
 
 Use Python 3.13 and Node.js 22.22 or compatible versions supported by the lockfile.
@@ -40,15 +38,15 @@ Open `http://localhost:3000`. Use `http://localhost:8000/docs` to explore the AP
 
 ## Deploy on Render
 
-1. In your Supabase project's SQL Editor, apply [001_hybrid_rag.sql](migrations/001_hybrid_rag.sql), then [002_evidence_retrieval.sql](migrations/002_evidence_retrieval.sql). For an existing DocuMind database, apply only migrations you have yet to run. Copy the project URL, publishable key, and secret key from Supabase. Create a Gemini API key in Google AI Studio for hybrid search and evidence selection. [Supabase API keys](https://supabase.com/docs/guides/api/api-keys) · [Gemini API keys](https://ai.google.dev/gemini-api/docs/api-key)
-2. In Render, choose **New → Blueprint**, connect `AkshatPal2007/DocuMind-AI`, and select the `main` branch. Use the root [render.yaml](render.yaml). It creates `documind-api` as a Free web service and `documind-web` as a static site. Enter the values below during Blueprint setup. [Render Blueprints](https://render.com/docs/infrastructure-as-code)
+1. In your Supabase project's SQL Editor, apply [001_hybrid_rag.sql](migrations/001_hybrid_rag.sql), [002_evidence_retrieval.sql](migrations/002_evidence_retrieval.sql), and [003_evidence_windows.sql](migrations/003_evidence_windows.sql) in order. For an existing DocuMind database, apply only migrations you have yet to run. Copy the project URL, publishable key, and secret key from Supabase. Standard search needs only Supabase. [Supabase API keys](https://supabase.com/docs/guides/api/api-keys) · [Gemini API keys](https://ai.google.dev/gemini-api/docs/api-key)
+2. In Render, choose **New → Blueprint**, connect `AkshatPal2007/DocuMind-AI`, and select the branch containing migration 003 (this release is on `codex/evidence-windows`, or use `main` after merging). Use the root [render.yaml](render.yaml). It creates `documind-api` as a Free web service and `documind-web` as a static site. Enter the values below during Blueprint setup. [Render Blueprints](https://render.com/docs/infrastructure-as-code)
 
 | Service | Environment variable | Value |
 | --- | --- | --- |
 | `documind-api` | `SUPABASE_URL` | Supabase project URL, such as `https://<project-ref>.supabase.co` |
 | `documind-api` | `SUPABASE_PUBLISHABLE_KEY` | Supabase publishable key or legacy anon key |
 | `documind-api` | `SUPABASE_KEY` | Supabase secret key or legacy service-role key |
-| `documind-api` | `GEMINI_API_KEY` | Google AI Studio API key |
+| `documind-api` | `GEMINI_API_KEY` | Optional server-side key for semantic indexing and Gemini selection |
 | `documind-api` | `CORS_ORIGINS` | Frontend origin, for example `https://documind-web.onrender.com` |
 | `documind-web` | `VITE_SUPABASE_URL` | Same Supabase project URL |
 | `documind-web` | `VITE_SUPABASE_ANON_KEY` | Same Supabase publishable key |
@@ -67,11 +65,17 @@ Render Free provides 512 MB RAM and 0.1 CPU and wakes after idle spin-down. The 
 - Daily limits default to 30 queries and five indexing attempts per user, and 150 queries and 20 indexing attempts globally. Tune the four quota variables to match the provider limits for your account.
 - Backend credentials stay server-side. Reads use the signed-in user's access token and Supabase row-level security. Service credentials are used for quota reservations and scoped writes.
 
+### Model spend limits
+
+The public defaults are zero. To enable model calls, set both daily UTC budgets on the API. For example, `SPEND_USER_MICRO_USD=100000` permits up to $0.10 in reservations per user and `SPEND_GLOBAL_MICRO_USD=500000` permits $0.50 across the service. Set `MAX_INPUT_USD_PER_MTOK` and `MAX_OUTPUT_USD_PER_MTOK` to positive whole-dollar ceilings at or above the highest per-million-token prices of every enabled model, including reasoning. Update the ceilings when provider pricing changes. Set a provider-side billing limit where available.
+
+Before every outgoing model request, including each upload batch, Postgres atomically reserves against both limits. Reservations use serialized input bytes plus framing and the request's output cap. Failed attempts retain their reservation until the UTC day rolls over. The ledger bounds estimated spend through this app at your configured rates. Compare it with provider billing for actual charges. Response metadata exposes call counts, reserved microdollars and any reported token counts.
+
 ### Upgrading an existing instance
 
-Back up the original source files and Chroma data before switching deployments. The migration creates new tables and leaves the old `files` table in place. Re-upload documents from known-owner originals to populate the new index. Re-upload text-only documents after enabling Gemini to add vectors.
+Back up the original source files and Chroma data before switching deployments. The migration creates new tables and leaves the old `files` table in place. Re-upload documents from known-owner originals to populate the new index. Use the semantic checkbox on re-upload to add vectors.
 
-Existing pgvector indexes work with migration 002. To compare newer models, select Gemini 3.5 Flash-Lite in the UI or set `DEFAULT_MODEL_ID=gemini/gemini-3.5-flash-lite`. To evaluate Gemini Embedding 2, set `EMBEDDING_MODEL=gemini-embedding-2` and re-upload the test documents. The API uses lexical search for documents with vectors from a different model. [Gemini embeddings](https://ai.google.dev/gemini-api/docs/embeddings) · [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing)
+Existing pgvector indexes work with migration 002. To compare newer models, select Gemini 3.5 Flash-Lite in the UI or set `DEFAULT_MODEL_ID=gemini/gemini-3.5-flash-lite`. To evaluate Gemini Embedding 2, set `EMBEDDING_MODEL=gemini-embedding-2` and re-upload the test documents with semantic indexing enabled. The API uses lexical search for documents with vectors from a different model. [Gemini embeddings](https://ai.google.dev/gemini-api/docs/embeddings) · [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing)
 
 ## Verification
 
@@ -81,6 +85,6 @@ cd frontend
 npm run build
 ```
 
-The [architecture plan](ARCHITECTURE.md) includes the staging load and retrieval-quality checks.
+Run the [benchmark guide](BENCHMARK.md) for an offline overlap comparison and a staged Render run. The [architecture review](ARCHITECTURE.md) describes the implementation and deployment targets.
 
 Built by [Akshat Pal](https://github.com/AkshatPal2007).

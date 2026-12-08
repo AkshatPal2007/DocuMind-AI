@@ -16,6 +16,7 @@ export default function CommandCenter() {
   const [selectedDoc, setSelectedDoc] = useState(null);
   const { user } = useAuth();
   const [metadata, setMetadata] = useState(null);
+  const [deep, setDeep] = useState(false);
   const [selectedModel, setSelectedModel] = useState(null);
   const [selectedModelName, setSelectedModelName] = useState(null);
   const [appSettings, setAppSettings] = useState(() => loadAppSettings());
@@ -51,7 +52,7 @@ export default function CommandCenter() {
 
     setMetadata(null);
     try {
-      const result = await api.agentChat(question, retrievalK, selectedModel, selectedDoc, llmSensitivity);
+      const result = await api.agentChat(question, retrievalK, deep ? selectedModel : null, selectedDoc, llmSensitivity, deep);
       setMetadata(result.metadata);
       setMessages(prev => [...prev, {
         role: 'ai',
@@ -64,7 +65,7 @@ export default function CommandCenter() {
         type: 'query',
         status: 'success',
         question,
-        model: selectedModelName || result.metadata.model || 'Keyword search',
+        model: result.metadata.model || 'Keyword search',
         document: selectedDoc || 'All documents',
         sensitivity: llmSensitivity,
         retrievalK,
@@ -89,7 +90,7 @@ export default function CommandCenter() {
     } finally {
       setLoading(false);
     }
-  }, [appSettings, input, loading, selectedDoc, selectedModel, selectedModelName, user.id]);
+  }, [appSettings, deep, input, loading, selectedDoc, selectedModel, selectedModelName, user.id]);
 
   const handleKeyDown = (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -112,13 +113,17 @@ export default function CommandCenter() {
               <h2 className="text-[20px] font-semibold tracking-[-0.01em] text-text-primary">Active Interrogation Session</h2>
             </div>
             <div className="flex gap-2 items-center">
-              <ModelSelector 
+              <label className="flex items-center gap-2 text-[13px]">
+                <input type="checkbox" checked={deep} onChange={event => setDeep(event.target.checked)} />
+                Deeper search
+              </label>
+              {deep && <ModelSelector
                 selectedModel={selectedModel} 
                 onModelChange={(id, name) => {
                   setSelectedModel(id);
                   setSelectedModelName(name);
                 }} 
-              />
+              />}
               <span className="text-[11px] font-bold tracking-[0.05em] border border-border bg-surface-raised text-text-secondary px-2 py-1 rounded flex items-center gap-1">
                 <span className="material-symbols-outlined text-[14px]">tune</span>
                 {getSensitivityProfile(appSettings.llmSensitivity).label}

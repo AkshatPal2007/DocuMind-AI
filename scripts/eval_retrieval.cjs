@@ -36,10 +36,9 @@ const cases = [
     axis: 0, k: 1, expected: [legacyWarranty] },
 ];
 
-async function main() {
+async function database() {
   const db = new PGlite({ extensions: { vector } });
-  try {
-    await db.exec(`
+  await db.exec(`
       create role anon;
       create role authenticated;
       create role service_role bypassrls;
@@ -50,10 +49,16 @@ async function main() {
       grant usage on schema auth to authenticated;
       insert into auth.users values ('${owner}'), ('${otherOwner}'), ('${emptyOwner}');
     `);
-    for (const file of ['001_hybrid_rag.sql', '002_evidence_retrieval.sql']) {
+    for (const file of ['001_hybrid_rag.sql', '002_evidence_retrieval.sql', '003_evidence_windows.sql']) {
       await db.exec(readFileSync(join(__dirname, '..', 'migrations', file), 'utf8'));
     }
 
+  return db;
+}
+
+async function main() {
+  const db = await database();
+  try {
     const put = async (userId, name, entries) => db.query(
       'select public.rag_put_document($1,$2,$3,500,1,$4,$5)', [
         userId, name, 'a'.repeat(64), model,
@@ -72,6 +77,26 @@ async function main() {
     await put(owner, 'travel.txt', [[reimbursement, 2]]);
     await put(otherOwner, 'product guide.pdf', [['ZX-201 warranty is confidential.', 0]]);
 
+    const reserve = (user, amount) => db.query('select rag_reserve_spend($1,$2,10,15) as ok', [user, amount])
+      .then(result => result.rows[0].ok);
+    assert.equal(await reserve(owner, 8), true);
+    assert.equal(await reserve(owner, 3), false);
+    assert.equal(await reserve(otherOwner, 8), false);
+    assert.equal(await reserve(otherOwner, 7), true);
+    assert.equal(await reserve(owner, 1), false);
+
+    const save = (text, hash) => db.query('select rag_put_document($1,$2,$3,100,1,null,$4) as id',
+      [owner, 'version.txt', hash, JSON.stringify([{ content: text, position: 0, page_offset: 0 }])])
+      .then(result => result.rows[0].id);
+    const hash = 'a'.repeat(64);
+    const id = await save('version one', hash);
+    const attach = (user, digest) => db.query('select rag_attach_embeddings($1,$2,$3,$4,$5) as ok',
+      [user, id, digest, model, JSON.stringify([vectorAt(0)])]).then(result => result.rows[0].ok);
+    assert.equal(await attach(otherOwner, hash), false);
+    assert.equal(await attach(owner, hash), true);
+    await save('version two', 'b'.repeat(64));
+    assert.equal(await attach(owner, hash), false);
+
     const preflight = (userId, file, embeddingModel) => db.query(
       'select public.rag_prepare_query($1,$2,$3,10,20) as scope', [userId, file, embeddingModel],
     ).then(result => result.rows[0].scope);
@@ -84,6 +109,7 @@ async function main() {
 
     await db.exec(`reset role; set role authenticated; set request.jwt.claim.sub = '${owner}'`);
     await assert.rejects(() => preflight(otherOwner, null, model), { code: '42501' });
+    await assert.rejects(() => reserve(owner, 1), { code: '42501' });
     const search = async (test, revised) => {
       const embedding = test.axis === undefined ? null : vectorAt(test.axis);
       const parameters = [test.query, embedding, embedding ? model : null, test.file ?? null, test.k];
@@ -98,6 +124,11 @@ async function main() {
       const baseline = await search(test, false);
       const revised = await search(test, true);
       const countHits = rows => test.expected.filter(text => rows.some(row => row.content === text)).length;
+      const windows = await db.query('select * from rag_search_windows($1,$2,$3,$4,$5,$6)',
+        [test.query, test.axis === undefined ? null : vectorAt(test.axis), model, test.file ?? null, test.k, test.anchors]);
+      const centers = windows.rows.map(row => row.pieces.find(piece => piece.position === row.center_pos));
+      assert.equal(countHits(centers), test.expected.length, test.label);
+      assert.ok(windows.rows.every(row => row.pieces.every(piece => !piece.content.includes('confidential'))));
       results.push({ scenario: test.label, k: test.k, baseline: countHits(baseline),
         revised: countHits(revised), expected: test.expected.length });
     }
@@ -119,7 +150,8 @@ async function main() {
   }
 }
 
-main().catch(error => {
+module.exports = { database, owner };
+if (require.main === module) main().catch(error => {
   console.error(error);
   process.exitCode = 1;
 });

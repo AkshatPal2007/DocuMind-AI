@@ -28,17 +28,17 @@ async function request(path, options = {}, authenticated = true) {
 }
 
 export const api = {
-  uploadFile(file) {
+  uploadFile(file, semantic = false) {
     const body = new FormData();
     body.append('file', file);
-    return request('/upload', { method: 'POST', body });
+    return request(semantic ? '/upload?semantic=true' : '/upload', { method: 'POST', body });
   },
 
-  agentChat(question, k = 6, model = null, fileName = null, temperature = null) {
+  agentChat(question, k = 6, model = null, fileName = null, temperature = null, deep = false) {
     return request('/agent-chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question, k, model, file_name: fileName, temperature }),
+      body: JSON.stringify({ question, deep, k, model, file_name: fileName, temperature }),
     });
   },
 

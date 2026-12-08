@@ -4,6 +4,7 @@ import { api } from '../api/client';
 
 export default function GetStarted() {
   const [status, setStatus] = useState(null); // { msg, type: 'loading'|'success'|'error' }
+  const [semantic, setSemantic] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [result, setResult] = useState(null); // { name, chunks }
   const fileInputRef = useRef(null);
@@ -26,15 +27,15 @@ export default function GetStarted() {
     setStatus({ msg: `Uploading ${file.name}...`, type: 'loading' });
 
     try {
-      const res = await api.uploadFile(file);
+      const res = await api.uploadFile(file, semantic);
       setResult({ name: file.name, chunks: res.chunks });
-      setStatus({ msg: `✓ ${file.name} — ${res.chunks} chunks indexed`, type: 'success' });
+      setStatus({ msg: `✓ ${file.name} — ${res.message}`, type: 'success' });
     } catch (err) {
       setStatus({ msg: `Error: ${err.message}`, type: 'error' });
     } finally {
       setUploading(false);
     }
-  }, []);
+  }, [semantic]);
 
   const onDrop = useCallback((e) => {
     e.preventDefault();
@@ -64,6 +65,10 @@ export default function GetStarted() {
           Use public or synthetic files in the demo. Model features send extracted text to the configured provider.
         </p>
 
+        {!result && <label className="flex items-center gap-2 text-[13px] mb-4">
+          <input type="checkbox" checked={semantic} disabled={uploading} onChange={event => setSemantic(event.target.checked)} />
+          Add semantic search for paraphrases (uses model quota)
+        </label>}
         {/* Status Bar */}
         {status && (
           <div className={`w-full mb-4 text-[13px] font-medium tracking-[0.02em] px-4 py-2 text-center animate-fadeIn ${

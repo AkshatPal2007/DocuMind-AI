@@ -8,7 +8,7 @@ router = APIRouter()
 
 @router.post("/upload")
 async def upload_file(
-    request: Request, file: UploadFile = File(...), session: Session = Depends(get_current_user),
+    request: Request, semantic: bool = False, file: UploadFile = File(...), session: Session = Depends(get_current_user),
 ):
     state = request.app.state
-    return await ingest_document(state.store, state.provider, session, file)
+    return await ingest_document(state.store, state.provider, session, file, semantic)

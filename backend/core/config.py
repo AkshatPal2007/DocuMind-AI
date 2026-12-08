@@ -33,6 +33,12 @@ class Settings:
     QUERIES_GLOBAL = int(os.getenv("QUERIES_GLOBAL", "150"))
     UPLOADS_PER_USER = int(os.getenv("UPLOADS_PER_USER", "5"))
     UPLOADS_GLOBAL = int(os.getenv("UPLOADS_GLOBAL", "20"))
+    # Integer microdollars. Zero disables paid requests even with keys configured.
+    SPEND_USER_MICRO_USD = int(os.getenv("SPEND_USER_MICRO_USD", "0"))
+    SPEND_GLOBAL_MICRO_USD = int(os.getenv("SPEND_GLOBAL_MICRO_USD", "0"))
+    # Operator-provided upper-bound rates across enabled models, USD per million tokens.
+    MAX_INPUT_USD_PER_MTOK = int(os.getenv("MAX_INPUT_USD_PER_MTOK", "0"))
+    MAX_OUTPUT_USD_PER_MTOK = int(os.getenv("MAX_OUTPUT_USD_PER_MTOK", "0"))
 
 
 settings = Settings()

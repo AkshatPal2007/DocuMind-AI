@@ -1,12 +1,15 @@
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class SourceChunk(BaseModel):
     content: str
     source: str
     page: int | None = None
+    page_end: int | None = None
+    # Character ranges in the assembled passage, used to narrow excerpt citations.
+    page_spans: list[tuple[int, int, int]] = Field(default_factory=list, exclude=True)
     score: float
 
 
@@ -16,6 +19,11 @@ class QueryMetadata(BaseModel):
     retrieval_ms: float
     embedding_calls: int = 0
     generation_calls: int = 0
+    reserved_micro_usd: int = 0
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    thinking_tokens: int | None = None
+    fallback: str | None = None
     generation_ms: float | None = None
     verification_ms: float | None = None
     grounded: bool = False

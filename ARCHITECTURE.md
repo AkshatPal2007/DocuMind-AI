@@ -1,8 +1,8 @@
 # DocuMind on Render
 
-## What the audit found
+## Original architecture audit
 
-| Current path | Effect |
+| Original path | Effect |
 | --- | --- |
 | Importing the FastAPI app initializes BGE and Chroma. The dependency list includes PyTorch, CUDA wheels, and LangChain. | A cold boot loads the ML stack before the API can serve a request. |
 | `hybrid_search.py` calls only Chroma similarity search. | Exact terms, identifiers, and figures have no dedicated lexical retrieval path. |
@@ -11,22 +11,24 @@
 | Uploads share a directory keyed by filename. Chroma, uploads, and file metadata are written independently. Listing deletes metadata if the disk file disappears. | Same-name uploads can collide across users, and an ephemeral restart can erase the searchable workspace. |
 | Async handlers call synchronous parsing, database, and model code. The UI estimates stage timings with timers. | Slow work blocks unrelated requests and the displayed timings cannot establish latency. |
 
-## Target architecture
+## Service design
 
 ```mermaid
 flowchart LR
     Browser["React static site"] --> API["FastAPI on one Render web instance"]
     Browser --> Auth["Supabase Auth"]
     API -->|Upload| Parse["Bounded text extraction and chunking"]
-    Parse -->|Batch embeddings| Embed["Hosted text embeddings"]
+    Parse -->|Optional budgeted batch embeddings| Embed["Hosted text embeddings"]
     Parse -->|Atomic document and chunk write| DB["Supabase Postgres"]
-    API -->|Question embedding| Embed
+    API -->|Optional budgeted question embedding| Embed
     API -->|Scoped search RPC| DB
     DB --> FTS["Postgres full-text ranking"]
     DB --> Vector["pgvector similarity"]
     FTS --> Fusion["Reciprocal rank fusion"]
     Vector --> Fusion
-    Fusion --> Select["One model call selects source ranges"]
+    Fusion --> Context["Ranked hits, neighbors and explicit page references"]
+    Context -->|Standard search| Browser
+    Context --> Select["Optional model selects source ranges"]
     Select --> Gate["Server checks ranges and renders exact excerpts"]
     Gate --> Browser
 ```
@@ -37,6 +39,10 @@ flowchart LR
 - Use batched document embeddings and a bounded in-memory cache for repeat question embeddings. One uncached hybrid answer uses at most one question-embedding call and one generation call. Empty retrieval skips generation. Provider trouble can leave lexical search available. Cap file size, parsed text, chunks, prompt size, parallel expensive work, and daily provider work.
 - Verify asymmetric Supabase access tokens against cached public keys. Read documents and search with the user's token so Postgres applies row-level security. Reserve quota and write indexed documents through server-only operations.
 - Keep the existing upload, file listing/deletion, query, and chat routes through cutover. Newly indexed documents are durable across Render restarts. The current UI has no original-file download, so the new index retains text and citation metadata without storing original binaries.
+
+The parser stores offsets relative to each normalized page. The API de-duplicates overlapping ranges and cites the pages touched by the selected text. For older records with no offsets, adjacent passages remain separately attributable. A bounded SQL term search and independent seed ranking preserve distant evidence. Explicit references such as “page 6” resolve within the same owner and document, using physical PDF page numbers. Complex tables, printed page labels, OCR and implicit references without shared terms remain evaluation cases.
+
+Keyword search is the default. Upload enrichment commits lexical text first and attaches vectors only to the matching document version. Spend reservations use the existing daily usage table and serialize user and global checks in one transaction. See the [budget settings](README.md#model-spend-limits) and [benchmark protocol](BENCHMARK.md).
 
 ## Cutover and acceptance
 
